@@ -1,0 +1,1 @@
+prepend-non-duplicate;LD_LIBRARY_PATH;@RMP_QUERY_RUNTIME_PATH@

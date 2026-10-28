@@ -141,7 +141,7 @@ def test_component_robot_overlap_fraction_counts_intersecting_voxels():
     assert np.flatnonzero(mask).tolist() == [2]
 
 
-def test_robot_overlap_threshold_rejects_entire_component_at_equality():
+def test_robot_overlap_threshold_trims_only_intersecting_voxel_at_equality():
     p = params()
     indices = np.asarray([(x, 0, 0) for x in range(10)], dtype=np.int64)
     points = voxel_centers(indices, p)
@@ -153,13 +153,16 @@ def test_robot_overlap_threshold_rejects_entire_component_at_equality():
         robot_sphere_radii=[0.01],
         robot_component_overlap_threshold=0.10,
     )
-    assert not result.spheres
-    assert not result.components
+    assert result.spheres
+    assert len(result.components) == 2
+    assert len(result.voxel_centers) == 9
     assert result.robot_rejected_component_count == 1
-    assert result.robot_rejected_voxel_count == 10
+    assert result.robot_rejected_voxel_count == 1
     assert result.robot_rejected_component_ids == [0]
     assert np.isclose(result.robot_component_overlap_fractions[0], 0.1)
-    assert result.termination_reason == "robot_components_removed"
+    assert not np.any(np.all(np.isclose(
+        result.voxel_centers, points[2], atol=1e-12), axis=1))
+    assert result.termination_reason == "complete"
 
 
 def test_robot_overlap_below_threshold_keeps_component():
@@ -179,7 +182,7 @@ def test_robot_overlap_below_threshold_keeps_component():
     assert result.robot_rejected_voxel_count == 0
 
 
-def test_robot_filter_rejects_only_overlapping_component():
+def test_robot_filter_preserves_visible_residual_and_separate_component():
     p = params(max_x_m=3.0)
     indices = np.asarray(
         [(x, 0, 0) for x in range(5)]
@@ -195,8 +198,29 @@ def test_robot_filter_rejects_only_overlapping_component():
         robot_component_overlap_threshold=0.10,
     )
     assert result.robot_rejected_component_ids == [0]
-    assert [component.component_id for component in result.components] == [1]
+    assert len(result.components) == 3
+    assert sorted(len(component.voxel_centers) for component in result.components) == [2, 2, 5]
+    assert len(result.voxel_centers) == 9
+    assert result.robot_rejected_voxel_count == 1
     assert result.spheres
+
+
+def test_robot_filter_removes_component_when_every_voxel_overlaps():
+    p = params()
+    indices = np.asarray([(x, 0, 0) for x in range(3)], dtype=np.int64)
+    points = voxel_centers(indices, p)
+    result = generate_dynamic_spheres(
+        points,
+        p,
+        robot_sphere_centers=[np.mean(points, axis=0)],
+        robot_sphere_radii=[0.30],
+        robot_component_overlap_threshold=0.10,
+    )
+    assert not result.spheres
+    assert not result.components
+    assert result.robot_rejected_component_count == 1
+    assert result.robot_rejected_voxel_count == 3
+    assert result.termination_reason == "robot_components_removed"
 
 
 def test_thin_shell_uses_fixed_radius_fallback():
@@ -524,6 +548,15 @@ def test_tracker_removes_only_tracks_in_rejected_component_bounds():
     ])
     retained = tracker.update([], 0.1)
     assert [sphere.track_id for sphere in retained] == [retained_id]
+
+
+def test_tracker_removes_only_centers_inside_robot_spheres():
+    tracker = DynamicSphereTracker(0.2, 1.0, 1.0, 5)
+    tracked = tracker.update([detection(0.0), detection(0.35), detection(1.0)], 0.0)
+    retained_ids = [tracked[1].track_id, tracked[2].track_id]
+    tracker.remove_tracks_inside_robot_spheres([[0.0, 0.0, 0.0]], [0.20])
+    retained = tracker.update([], 0.1)
+    assert [sphere.track_id for sphere in retained] == retained_ids
 
 
 def merge_dynamic_sphere(x, radius=0.10):

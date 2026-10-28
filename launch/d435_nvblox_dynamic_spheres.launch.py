@@ -445,6 +445,8 @@ def _launch_setup(context):
                 *[f"{key}:={_bool_arg(value)}" for key, value in improvement_flags.items()],
                 f"sphere_observation_guard:={observation_guard}",
                 "run_realsense:=false",
+                "run_integrated_esdf_query:=" + LaunchConfiguration(
+                    "run_integrated_esdf_query").perform(context),
                 "run_rviz:=false",
                 f"run_esdf_medial_spheres:={_bool_arg(run_static)}",
                 f"run_dynamic_obstacle_spheres:={_bool_arg(run_dynamic)}",
@@ -789,7 +791,11 @@ def _launch_setup(context):
         LoadComposableNodes(
             target_container=container_name,
             composable_node_descriptions=[ComposableNode(
-                name="nvblox_node", package="nvblox_ros", plugin="nvblox::NvbloxNode",
+                name="nvblox_node",
+                package=("rmp_camera" if _as_bool(LaunchConfiguration(
+                    "run_integrated_esdf_query").perform(context)) else "nvblox_ros"),
+                plugin=("rmp_camera::IntegratedEsdfNvbloxNode" if _as_bool(LaunchConfiguration(
+                    "run_integrated_esdf_query").perform(context)) else "nvblox::NvbloxNode"),
                 remappings=[
                     ("camera_0/depth/image", nvblox_depth_image_topic),
                     ("camera_0/depth/camera_info", "/camera0/camera/depth/camera_info"),
@@ -1006,6 +1012,9 @@ def generate_launch_description():
             "_bag_cycle", default_value="false",
             description="Internal flag for one resettable rosbag playback pass"),
         DeclareLaunchArgument("run_realsense", default_value="true"),
+        DeclareLaunchArgument(
+            "run_integrated_esdf_query", default_value="false",
+            description="Expose read-only static+dynamic 3D ESDF queries; preserve sphere inputs"),
         DeclareLaunchArgument("run_rviz", default_value="true"),
         DeclareLaunchArgument("run_esdf_medial_spheres", default_value="true"),
         DeclareLaunchArgument(

@@ -1,0 +1,163 @@
+Panels:
+  - Class: rviz_common/Displays
+    Name: Displays
+Visualization Manager:
+  Class: ""
+  Displays:
+    - Class: rviz_default_plugins/Grid
+      Name: Grid
+      Enabled: true
+      Value: true
+      Cell Size: 0.5
+      Plane Cell Count: 20
+      Reference Frame: <Fixed Frame>
+      Color: 120; 120; 120
+      Alpha: 0.4
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Distances and selected voxels
+      Enabled: true
+      Value: true
+      Namespaces:
+        workspace_bounds: true
+        tof6_1_L/sensor_surface: false
+        tof6_1_L/sensor_forward: false
+        tof6_1_L/distance_labels: false
+        tof6_1_L/nearest_voxel: false
+        tof6_1_L/distance_endpoint: false
+        tof6_1_L/distance_segments: false
+        tof6_1_F/sensor_surface: false
+        tof6_1_F/sensor_forward: false
+        tof6_1_F/distance_labels: false
+        tof6_1_F/nearest_voxel: false
+        tof6_1_F/distance_endpoint: false
+        tof6_1_F/distance_segments: false
+        tof6_1_R/sensor_surface: true
+        tof6_1_R/sensor_forward: true
+        tof6_1_R/distance_labels: true
+        tof6_1_R/nearest_voxel: true
+        tof6_1_R/distance_endpoint: true
+        tof6_1_R/distance_segments: true
+        tof6_1_U/sensor_surface: false
+        tof6_1_U/sensor_forward: false
+        tof6_1_U/distance_labels: false
+        tof6_1_U/nearest_voxel: false
+        tof6_1_U/distance_endpoint: false
+        tof6_1_U/distance_segments: false
+      Topic:
+        Value: /rmp_camera/proximity_voxel_distance/markers
+        Depth: 2
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+    - Class: rviz_default_plugins/PointCloud2
+      Name: Merged obstacle voxels
+      Enabled: true
+      Value: true
+      Topic:
+        Value: /rmp_camera/proximity_voxel_distance/voxels
+        Depth: 2
+        History Policy: Keep Last
+        Reliability Policy: Best Effort
+        Durability Policy: Volatile
+        Filter size: 10
+      Position Transformer: XYZ
+      Color Transformer: Intensity
+      Channel Name: source_mask
+      Autocompute Intensity Bounds: false
+      Min Intensity: 1
+      Max Intensity: 7
+      Use rainbow: true
+      Alpha: 0.35
+      Style: Boxes
+      Size (Pixels): 3
+      Size (m): 0.05
+      Decay Time: 0
+      Selectable: true
+      Use Fixed Frame: true
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Robot collision spheres (optional)
+      Enabled: false
+      Value: false
+      Namespaces: {}
+      Topic:
+        Value: /rmp_camera/robot_collision_sphere_markers
+        Depth: 2
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+    - Class: rviz_default_plugins/MarkerArray
+      Name: Proximity sensor TF
+      Enabled: true
+      Value: true
+      Namespaces:
+        tof6_1_L/sensor_tf_axes: false
+        tof6_1_L/sensor_tf_names: false
+        tof6_1_F/sensor_tf_axes: false
+        tof6_1_F/sensor_tf_names: false
+        tof6_1_R/sensor_tf_axes: true
+        tof6_1_R/sensor_tf_names: true
+        tof6_1_U/sensor_tf_axes: false
+        tof6_1_U/sensor_tf_names: false
+      Topic:
+        Value: /rmp_camera/proximity_voxel_distance/sensor_tf_markers
+        Depth: 2
+        History Policy: Keep Last
+        Reliability Policy: Reliable
+        Durability Policy: Volatile
+    - Class: rviz_default_plugins/Camera
+      Name: D435 RGB image
+      Enabled: true
+      Value: true
+      Far Plane Distance: 10
+      Image Rendering: background and overlay
+      Overlay Alpha: 0.2
+      Topic:
+        Value: /camera0/camera/color/image_raw
+        Depth: 2
+        History Policy: Keep Last
+        Reliability Policy: Best Effort
+        Durability Policy: Volatile
+      Transport Hint: raw
+      Zoom Factor: 1
+      Visibility:
+        Grid: false
+        Distances and selected voxels: false
+        Merged obstacle voxels: false
+        Robot collision spheres (optional): false
+        Proximity sensor TF: true
+        Value: true
+  Enabled: true
+  Global Options:
+    Background Color: 34; 36; 40
+    Fixed Frame: base_link
+    Frame Rate: 30
+  Name: root
+  Tools:
+    - Class: rviz_default_plugins/Interact
+    - Class: rviz_default_plugins/MoveCamera
+    - Class: rviz_default_plugins/Select
+    - Class: rviz_default_plugins/FocusCamera
+    - Class: rviz_default_plugins/Measure
+  Transformation:
+    Current:
+      Class: rviz_default_plugins/TF
+  Value: true
+  Views:
+    Current:
+      Class: rviz_default_plugins/Orbit
+      Name: Current View
+      Value: Orbit (rviz)
+      Target Frame: base_link
+      Distance: 4
+      Focal Point: {X: 0.5, Y: 0, Z: 0.6}
+      Pitch: 0.585
+      Yaw: 4.958
+      Near Clip Distance: 0.01
+    Saved: ~
+Window Geometry:
+  D435 RGB image:
+    collapsed: false
+  Width: 1280
+  Height: 800
+  Hide Left Dock: false
+  Hide Right Dock: false

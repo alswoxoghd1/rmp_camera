@@ -344,9 +344,9 @@
     dynamic_input_max_age_s: 0.25           # Reject stale cloud before conversion/generation.
     dynamic_tracking_max_radius_ratio: 2.0 # Larger radius jumps start a new track, without changing TTL.
     marker_lifetime_s: 0.5                  # Auto-expire stale RViz markers if DELETE is missed [s].
-    robot_component_filter_enabled: true    # Reject components substantially overlapping the robot.
+    robot_component_filter_enabled: true    # Trim robot-overlapping voxels; keep visible residual components.
     robot_sphere_marker_topic: "/rmp_camera/robot_collision_sphere_markers"
-    robot_component_overlap_threshold: 0.02 # Aggressively reject robot-edge depth artifacts while keeping 3D-separated hands.
+    robot_component_overlap_threshold: 0.02 # Start local voxel trimming at 2% component overlap.
     robot_sphere_filter_margin_m: 0.0         # Radius inflation is already in collision_spheres.yaml.
     robot_marker_expected_sphere_count: 35
     robot_marker_require_expected_count: true
@@ -472,9 +472,11 @@
     max_z_m: 2.5
     max_range_from_base_m: 2.0
     dynamic_voxel_size_m: 0.05
-    dynamic_min_component_voxels: 12       # Suppress small residual mask/depth leakage components.
+    # Previous: dynamic_min_component_voxels: 12
+    dynamic_min_component_voxels: 6        # Keep smaller visible human fragments after robot occlusion.
     dynamic_max_component_voxels: 120000
-    dynamic_max_components: 8
+    # Previous: dynamic_max_components: 8
+    dynamic_max_components: 16             # Process more residual clusters after voxel trimming.
     dynamic_max_input_points: 80000
     dynamic_connectivity: 6
     dynamic_dilation_voxels: 0
@@ -492,7 +494,8 @@
     dynamic_local_width_ratio: 1.4
     dynamic_local_width_budget_ms: 5.0
     dynamic_component_fixed_radius_scale: 0.45
-    dynamic_target_coverage: 0.97          # Preserve lower-body/extremity voxels; replay cost was about +2.4 ms.
+    # Previous: dynamic_target_coverage: 0.97
+    dynamic_target_coverage: 0.99          # Cover more accepted human voxels with obstacle spheres.
     dynamic_coverage_tolerance_m: 0.02
     dynamic_safety_margin_m: 0.005
     dynamic_redundancy_tolerance_m: 0.01
@@ -534,9 +537,9 @@
     dynamic_tracking_max_radius_ratio: 2.0
     dynamic_input_stale_timeout_s: 0.45     # Clear after the measured inference-gap envelope, even if /clock stops.
     marker_lifetime_s: 0.5
-    robot_component_filter_enabled: true
+    robot_component_filter_enabled: true    # Trim only robot-overlapping human voxels.
     robot_sphere_marker_topic: "/rmp_camera/robot_collision_sphere_markers"
-    robot_component_overlap_threshold: 0.02
+    robot_component_overlap_threshold: 0.02 # Keep visible human residuals after partial occlusion.
     robot_sphere_filter_margin_m: 0.0
     robot_marker_expected_sphere_count: 35
     robot_marker_require_expected_count: true

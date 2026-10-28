@@ -1,0 +1,37 @@
+proximity_vision_distance_node:
+  ros__parameters:
+    service_name: "/nvblox_node/get_esdf_and_gradient" # Static 3D ESDF in this nvblox build.
+    dynamic_points_topic: "/nvblox_node/dynamic_points"
+    human_points_topic: "/rmp_camera/human_points"
+    robot_marker_topic: "/rmp_camera/robot_collision_sphere_markers"
+    target_frame: "base_link"
+    range_topics: ["/proximity_distance1", "/proximity_distance2", "/proximity_distance3", "/proximity_distance4"]
+    sensor_frames: ["tof6_1_L", "tof6_1_F", "tof6_1_R", "tof6_1_U"]
+    sensor_forward_axis: [1.0, 0.0, 0.0] # Assumed from URDF; verify physically.
+    sensor_surface_offsets_m: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    range_scale: 0.001 # ECAN publishes millimetres in Range.range.
+    range_change_epsilon_m: 0.001
+    min_valid_range_m: 0.02
+    max_valid_range_m: 0.999 # Exclude the 1.000 m saturation return.
+    max_search_distance_m: 1.5 # Show vision obstacles beyond the ToF range for diagnosis.
+    axis_tube_radius_m: 0.075 # Diagnostic search width, NOT a calibrated sensor FOV.
+    min_point_support: 3
+    point_support_depth_m: 0.05
+    static_surface_band_m: 0.10
+    max_cloud_receive_age_s: 0.5
+    max_cloud_stamp_delta_s: 0.35
+    max_marker_receive_age_s: 0.3
+    max_marker_stamp_delta_s: 0.12
+    required_robot_sphere_count: 35
+    max_sensor_tf_stamp_delta_s: 0.05 # Permit one recent 50 Hz joint-state interval.
+    max_range_receive_age_s: 0.5
+    robot_filter_margin_m: 0.0
+    agreement_tolerance_m: 0.10 # Label only; source residuals remain visible.
+    comparison_rate_hz: 5.0
+    esdf_service_timeout_s: 0.75
+    max_esdf_grid_voxels: 500000
+    unobserved_distance_value: -1000.0
+    sensor_distance_topic: "/rmp_camera/proximity_vision_sensor_distance_m"
+    vision_distance_topic: "/rmp_camera/proximity_vision_distance_m"
+    distance_error_topic: "/rmp_camera/proximity_vision_distance_error_m"
+    diagnostic_topic: "/rmp_camera/proximity_vision_distance_status"

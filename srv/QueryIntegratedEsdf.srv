@@ -1,0 +1,33 @@
+# Read the existing static and dynamic 3D ESDFs at one position.
+# header.stamp is the sensor measurement time; maps are current, not historical.
+std_msgs/Header header
+geometry_msgs/Point position
+float64 max_distance_m
+---
+bool success
+string status
+std_msgs/Header map_header
+builtin_interfaces/Time esdf_update_stamp
+float64 voxel_size_m
+bool static_observed
+bool dynamic_observed
+float64 static_distance_m
+float64 dynamic_distance_m
+float64 static_max_distance_m
+float64 dynamic_max_distance_m
+string static_sample_method
+string dynamic_sample_method
+geometry_msgs/Vector3 static_gradient
+geometry_msgs/Vector3 dynamic_gradient
+bool static_gradient_valid
+bool dynamic_gradient_valid
+bool integrated_observed
+float64 integrated_distance_m
+geometry_msgs/Vector3 integrated_gradient
+bool integrated_gradient_valid
+string selected_source
+bool partial
+bool source_tie
+bool distance_clipped
+geometry_msgs/Point closest_surface
+bool closest_surface_valid

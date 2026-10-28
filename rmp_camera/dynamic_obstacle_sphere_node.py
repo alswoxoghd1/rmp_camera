@@ -899,10 +899,12 @@ class DynamicObstacleSphereNode(Node):
         post_track_pruned_count = 0
         if self.dynamic_tracking_enabled:
             if has_new_points_message:
-                self.tracker.remove_tracks_in_bounds(
-                    result.robot_rejected_component_bounds,
-                    self.dynamic_association_distance_m,
-                )
+                if robot_centers is not None and robot_radii is not None:
+                    self.tracker.remove_tracks_inside_robot_spheres(
+                        robot_centers,
+                        robot_radii,
+                        self.robot_sphere_filter_margin_m,
+                    )
                 if getattr(self, "dynamic_component_tracking_enabled", False):
                     spheres = self.tracker.update(spheres, now_sec, components=result.components)
                 else:

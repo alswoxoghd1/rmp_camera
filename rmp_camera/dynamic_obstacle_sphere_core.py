@@ -1671,10 +1671,18 @@ def generate_dynamic_spheres(
     robot_rejected_component_bounds = []
     remaining_refinement_ms = params.refinement_budget_ms
     remaining_local_width_ms = params.local_width_budget_ms
-    for component_id, component in enumerate(raw_components):
+
+    # Robot overlap is a local observation defect, not proof that every voxel
+    # in the connected object belongs to the robot.  Trim only intersecting
+    # voxels and re-segment the residual so a visible hand/body/object survives
+    # partial robot occlusion.  ``robot_rejected_component_ids`` continues to
+    # identify the original input components touched by the filter.
+    filtered_components = []
+    for input_component_id, component in enumerate(raw_components):
         morphed = apply_morphology(component, params)
+        residual_components = [morphed]
         if use_robot_filter:
-            overlap_fraction, _ = component_robot_overlap_fraction(
+            overlap_fraction, overlap_mask = component_robot_overlap_fraction(
                 morphed,
                 params,
                 robot_sphere_centers,
@@ -1682,16 +1690,33 @@ def generate_dynamic_spheres(
                 robot_sphere_margin_m,
             )
             robot_component_overlap_fractions.append(overlap_fraction)
-            if overlap_fraction + 1e-12 >= robot_component_overlap_threshold:
-                robot_rejected_component_ids.append(component_id)
-                rejected_centers = voxel_centers(morphed, params)
+            if (
+                np.any(overlap_mask)
+                and overlap_fraction + 1e-12 >= robot_component_overlap_threshold
+            ):
+                robot_rejected_component_ids.append(input_component_id)
+                rejected_indices = morphed[overlap_mask]
+                rejected_centers = voxel_centers(rejected_indices, params)
                 robot_rejected_voxels.append(rejected_centers)
                 half_voxel = 0.5 * params.voxel_size_m
                 robot_rejected_component_bounds.append((
                     np.min(rejected_centers, axis=0) - half_voxel,
                     np.max(rejected_centers, axis=0) + half_voxel,
                 ))
-                continue
+                residual_components = [
+                    residual
+                    for residual in connected_components(
+                        morphed[~overlap_mask], params.connectivity)
+                    if len(residual) >= params.min_component_voxels
+                ]
+        filtered_components.extend(residual_components)
+
+    # Removing robot voxels can split one input component.  Reapply the same
+    # deterministic size/order and processing cap used for raw components.
+    filtered_components.sort(key=lambda c: (-len(c), tuple(c[0])))
+    filtered_components = filtered_components[:params.max_components]
+
+    for component_id, morphed in enumerate(filtered_components):
         component_params = (replace(params, refinement_budget_ms=remaining_refinement_ms)
                             if remaining_refinement_ms is not None else params)
         component_params = replace(component_params, local_width_budget_ms=remaining_local_width_ms)
@@ -2037,6 +2062,39 @@ class DynamicSphereTracker:
                 for lower, upper in boxes
             )
         ]
+        for track_id in rejected:
+            del self._tracks[track_id]
+
+    def remove_tracks_inside_robot_spheres(
+        self,
+        robot_sphere_centers: np.ndarray | Sequence[Sequence[float]],
+        robot_sphere_radii: np.ndarray | Sequence[float],
+        margin_m: float = 0.0,
+    ) -> None:
+        """Drop only tracks whose centers are inside actual robot spheres.
+
+        Component AABBs can span a partially occluded person or obstacle and
+        therefore must not be used to clear every track in that region.
+        """
+        centers = np.asarray(robot_sphere_centers, dtype=np.float64).reshape(-1, 3)
+        radii = np.asarray(robot_sphere_radii, dtype=np.float64).reshape(-1)
+        margin = float(margin_m)
+        if len(centers) != len(radii):
+            raise ValueError("robot sphere centers and radii must have equal length")
+        if margin < 0.0 or not np.isfinite(margin):
+            raise ValueError("robot sphere margin must be finite and non-negative")
+        if not np.isfinite(centers).all() or not np.isfinite(radii).all():
+            raise ValueError("robot sphere geometry must be finite")
+        if np.any(radii <= 0.0):
+            raise ValueError("robot sphere radii must be positive")
+        if not len(centers):
+            return
+        rejected = []
+        limits_squared = (radii + margin) ** 2
+        for track_id, track in self._tracks.items():
+            delta = centers - track.sphere.center
+            if np.any(np.einsum("ij,ij->i", delta, delta) <= limits_squared):
+                rejected.append(track_id)
         for track_id in rejected:
             del self._tracks[track_id]
 

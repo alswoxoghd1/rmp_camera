@@ -1,0 +1,70 @@
+proximity_voxel_distance_node:
+  ros__parameters:
+    target_frame: base_link
+    sensor_frames: [tof6_1_L, tof6_1_F, tof6_1_R, tof6_1_U]
+    range_topics: [/proximity_distance1, /proximity_distance2, /proximity_distance3, /proximity_distance4]
+    range_scale: 0.001 # This ECAN driver publishes Range.range/min_range/max_range in mm.
+    max_range_age_s: 0.5
+    max_comparison_stamp_delta_s: 0.2 # Range stamp vs calculation tick, not depth capture.
+    range_history_s: 2.0
+    range_history_max_samples: 2000 # Per sensor; repeated stamps replace an existing entry.
+    max_cloud_range_stamp_delta_s: 0.03 # Nearest range stamp vs selected dynamic/human cloud stamp.
+    cloud_history_max_frames: 32 # Wait for historical TF using recent fresh frames, never latest-TF fallback.
+    # Each tof6_1_* frame's local +X is the outward normal in the current URDF.
+    # TF rotates it into base_link; search the forward half-space, no FOV cone.
+    sensor_forward_axis: [1.0, 0.0, 0.0]
+    # Local XYZ per L,F,R,U. L/R origins are 12 cm apart in the URDF.
+    # Symmetric inward 5 mm offsets match the measured 11 cm L/R separation.
+    # This is a symmetric assumption, not individual 3D surface calibration.
+    # F/U retain uncalibrated TF-origin references.
+    sensor_surface_offsets_m: [-0.005, 0.0, 0.0, 0.0, 0.0, 0.0, -0.005, 0.0, 0.0, 0.0, 0.0, 0.0]
+    voxel_size_m: 0.05
+    # Cloud endpoints use original source-frame points with a local Huber estimate.
+    # Static ESDF endpoints remain voxel centers. false restores all-center distances.
+    use_point_representatives: true
+    cloud_distance_method: huber # nearest_centroid restores the earlier cloud method.
+    huber_local_radius_m: 0.05 # Current-frame original point neighborhood; same component only.
+    huber_delta_m: 0.01 # Distance residuals larger than 1 cm get smaller IRLS weights.
+    huber_min_points: 5 # Unavailable below this count; no implicit nearest-point fallback.
+    huber_track_region: true # Associate current patches; a closer usable region switches immediately.
+    huber_region_match_distance_m: 0.08 # Max current-point displacement from prior region anchor.
+    huber_switch_margin_m: 0.0 # Deprecated/ignored; retained for older configs.
+    huber_switch_frames: 1 # Deprecated/ignored; no frame-confirmation delay.
+    huber_track_max_gap_s: 0.5 # Reacquire from the nearest usable region after a longer cloud gap.
+    grid_origin_m: [0.0, 0.0, 0.0]
+    distance_rate_hz: 10.0 # All four sensors each tick; not a shared 10 Hz query budget.
+    static_query_rate_hz: 2.0
+    max_search_distance_m: 1.5
+    # Face-connected components in the deduplicated eligible union; keep all
+    # voxels (including endpoints) when component size is at least this value.
+    min_component_voxels: 10
+    # Shared region for static/dynamic/human voxels. Fallback matches the camera
+    # command with esdf_trim_z_min_cm:=10; live static-sphere bounds take priority.
+    workspace_min_m: [-0.5, -1.0, 0.1]
+    workspace_max_m: [1.4, 1.0, 1.8]
+    workspace_bounds_topic: /rmp_camera/esdf_medial_query_bounds
+    static_service_name: /nvblox_node/get_esdf_and_gradient
+    dynamic_points_topic: /nvblox_node/dynamic_points
+    human_points_topic: /rmp_camera/human_points
+    depth_topic: /camera0/realsense_splitter_node/output/depth
+    robot_marker_topic: /rmp_camera/robot_collision_sphere_markers
+    max_sensor_tf_age_s: 0.15
+    max_cloud_age_s: 0.5
+    max_depth_age_s: 0.5
+    max_static_cache_age_s: 1.0
+    max_source_sensor_delta_s: 0.35
+    max_robot_age_s: 0.3
+    max_robot_source_delta_s: 0.12
+    robot_history_s: 1.5
+    required_robot_sphere_count: 35
+    # Collision radii already include 5 cm inflation. Adjust the distance-only
+    # mask here after inspection; original collision spheres are never changed.
+    robot_radius_shrink_m: 0.0
+    robot_filter_margin_m: 0.0
+    static_query_timeout_s: 0.75
+    max_esdf_grid_voxels: 1000000
+    unobserved_distance_value: -1000.0
+    static_inside_epsilon_m: 0.005
+    future_stamp_tolerance_s: 0.05
+    publish_merged_voxels: true
+    topic_prefix: /rmp_camera/proximity_voxel_distance

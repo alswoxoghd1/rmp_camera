@@ -1,0 +1,38 @@
+proximity_sphere_distance_node:
+  ros__parameters:
+    sphere_cloud_topic: "/rmp_camera/combined_obstacle_sphere_cloud"
+    target_frame: "base_link"
+    range_topics:
+      - "/proximity_distance1"
+      - "/proximity_distance2"
+      - "/proximity_distance3"
+      - "/proximity_distance4"
+    sensor_frames:
+      - "tof6_1_L"
+      - "tof6_1_F"
+      - "tof6_1_R"
+      - "tof6_1_U"
+
+    # Sensor link local +X is the assumed outward sensing direction.
+    sensor_forward_axis: [1.0, 0.0, 0.0]
+    # Local x,y,z offset from each URDF frame to its sensing surface [m].
+    sensor_surface_offsets_m: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    range_scale: 0.001  # The ECAN publisher currently writes millimetres into Range.range.
+    range_change_epsilon_m: 0.001  # Recompare after a 1 mm change from the last comparison.
+    min_valid_range_m: 0.02
+    max_valid_range_m: 0.999  # Exclude the 1.000 m saturation return.
+    max_range_age_s: 0.5
+    max_cloud_age_s: 0.5
+    max_stamp_delta_s: 0.2
+
+    # Exploratory cone. The ECAN driver's fixed field_of_view=0.1 rad is not
+    # a measured angular response for its ToF/capacitive fused distance.
+    candidate_half_angle_deg: 30.0
+    distance_agreement_m: 0.10  # Diagnostic label only; residual is always published.
+    comparison_rate_hz: 5.0
+    log_period_s: 1.0
+
+    sensor_distance_topic: "/rmp_camera/proximity_sphere_sensor_distance_m"
+    vision_distance_topic: "/rmp_camera/proximity_sphere_vision_distance_m"
+    distance_error_topic: "/rmp_camera/proximity_sphere_distance_error_m"
+    diagnostic_topic: "/rmp_camera/proximity_sphere_distance_status"

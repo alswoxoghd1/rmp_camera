@@ -1,0 +1,23 @@
+proximity_integrated_esdf_node:
+  ros__parameters:
+    service_name: "/rmp_camera/get_integrated_esdf_and_gradient"
+    target_frame: "base_link"
+    range_topics: ["/proximity_distance1", "/proximity_distance2", "/proximity_distance3", "/proximity_distance4"]
+    tof_topics: ["/tof_distance1", "/tof_distance2", "/tof_distance3", "/tof_distance4"]
+    sensor_frames: ["tof6_1_L", "tof6_1_F", "tof6_1_R", "tof6_1_U"]
+    sensor_forward_axis: [1.0, 0.0, 0.0]
+    sensor_surface_offsets_m: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    range_scale: 0.001 # ECAN Range.range is in millimetres.
+    min_valid_range_m: 0.02
+    max_valid_range_m: 0.999
+    tof_saturation_m: 1.0
+    max_comparison_distance_m: 1.5
+    comparison_rate_hz: 5.0 # Total across four sensors, NOT per sensor.
+    max_range_receive_age_s: 0.5
+    tf_wait_timeout_s: 0.10
+    max_sensor_tf_stamp_delta_s: 0.05
+    query_timeout_s: 0.75
+    max_map_receive_age_s: 0.5
+    max_range_map_stamp_delta_s: 0.35
+    agreement_tolerance_m: 0.10
+    result_hold_age_s: 1.5

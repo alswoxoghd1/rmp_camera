@@ -1,0 +1,5 @@
+#!@Python3_EXECUTABLE@
+from @ENTRY_MODULE@ import @ENTRY_FUNCTION@
+
+if __name__ == '__main__':
+    @ENTRY_FUNCTION@()

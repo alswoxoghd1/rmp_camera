@@ -1,0 +1,45 @@
+proximity_esdf_bearing_node:
+  ros__parameters:
+    service_name: "/nvblox_node/get_esdf_and_gradient"
+    target_frame: "base_link"
+
+    # Driver channel -> URDF frame, based on the user's physical sensor check.
+    range_topics:
+      - "/proximity_distance1"
+      - "/proximity_distance2"
+      - "/proximity_distance3"
+      - "/proximity_distance4"
+    sensor_frames:
+      - "tof6_1_L"
+      - "tof6_1_F"
+      - "tof6_1_R"
+      - "tof6_1_U"
+    sensor_ids: [1, 2, 3, 4]
+
+    # All sensor links in rb10_1300e.urdf point along local +X.
+    sensor_forward_axis: [1.0, 0.0, 0.0]
+    # Per sensor local x,y,z offsets from URDF origin to the sensing surface [m].
+    # Measure these before treating the range residual as calibrated.
+    sensor_surface_offsets_m: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+    range_scale: 0.001  # ECAN Range values are millimetres.
+    max_range_age_s: 0.5
+    min_valid_range_m: 0.02
+    max_valid_range_m: 0.999  # Exclude the driver's 1.000 m saturation value.
+    max_range_error_m: 0.10  # Initial fixed association gate; calibrate experimentally.
+    default_sensor_fov_rad: 0.1
+
+    query_rate_hz: 5.0
+    query_padding_m: 0.15
+    # The first implementation queries the sensor surface directly as in the design.
+    probe_offsets_m: [0.0]
+    # nvblox already updates ESDF periodically; querying should not force another update.
+    update_esdf: false
+    unobserved_distance_value: -1000.0
+    min_gradient_norm: 0.001
+
+    angles_topic: "/rmp_camera/proximity_esdf_angles_deg"
+    diagnostic_topic: "/rmp_camera/proximity_esdf_bearing_status"
+    result_cloud_topic: "/rmp_camera/proximity_esdf_bearings"
+    marker_topic: "/rmp_camera/proximity_esdf_bearing_markers"
+    forward_arrow_length_m: 0.15
+    obstacle_arrow_max_length_m: 0.60

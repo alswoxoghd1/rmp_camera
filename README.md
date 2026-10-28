@@ -1,5 +1,16 @@
 # camera_rmp
 
+정적·동적 3D ESDF를 센서 TF 위치에서 함께 조회하는 새 거리 비교 기능의
+빌드·터미널별 실행 명령은 [통합 ESDF 거리 비교](docs/proximity_integrated_esdf.md)에 있다.
+
+정적·동적·사람 정보를 5cm 복셀로 통합해 센서 기준점에서 최근접 정적 복셀 중심 또는
+사람·동적 점군의 복셀 내 대표 관측점까지의
+거리를 계속 계산하고, 근접센서 실측 거리와의 차이를 발행하는 기능은
+[상시 복셀 거리 측정](docs/proximity_voxel_distance.md)에 있다.
+
+실험 결과를 TXT로 기록하고 센서별·소스별 오차 통계를 계산하는 별도 런치는
+[거리 비교 TXT 기록과 분석](docs/proximity_distance_analysis.md)에 있다.
+
 ## 최근 학습된 다이나믹 모델 컨텍스트
 
 현재 확인된 최신 체크포인트는 다음 LPB visual dynamics 모델이다.
@@ -764,3 +775,188 @@ Use headless replay `--integrated-cover true|false --observation-guard off|audit
 and `scripts/summarize_integrated_cover.py` for measured comparisons. Audit/one bag
 cannot establish ghost-free operation; validate independent motions/occlusions
 before enabling the observed alternative.
+# Proximity sensor / ESDF bearing check
+
+`proximity_esdf_bearing_node` compares each proximity sensor's local `+X`
+direction with the nearest obstacle direction reconstructed from the nvblox
+ESDF gradient. It processes only new messages from the four configured channels,
+at a maximum of 5 Hz. The angle is published only when the measured proximity
+range and the nearest ESDF surface distance differ by no more than the configured
+`max_range_error_m`; otherwise that channel's angle is `NaN`. This is the design
+document's first-order nearest-surface association, not proof that the two
+measurements came from the same physical object.
+
+The active channel-to-URDF mapping follows the user's physical sensor check:
+`1=tof6_1_L`, `2=tof6_1_F`, `3=tof6_1_R`, `4=tof6_1_U`. The ECAN driver
+publishes numbered channels but does not assign physical URDF frames; the
+mapping must be provided by the installation. Extend the three mapping arrays
+and `sensor_surface_offsets_m` for more sensors.
+
+```bash
+ros2 launch rmp_camera proximity_esdf_bearing.launch.py
+```
+
+The proximity driver and the nvblox ESDF service must already be running. This
+launch starts a robot state publisher for `tof_*` TF using
+`/rmp_camera/joint_states_urdf`. The package URDF already contains the
+`base_link` to `link0` fixed transform.
+Set `run_robot_tf:=false` if those transforms are already published elsewhere.
+The node publishes:
+
+- `/rmp_camera/proximity_esdf_angles_deg`: bearing angles in configured sensor order;
+  `NaN` means no valid range, TF, ESDF bearing, or distance association
+- `/rmp_camera/proximity_esdf_bearing_status`: readable per-sensor status,
+  proximity range, ESDF range, residual, and candidate angle
+- `/rmp_camera/proximity_esdf_bearings`: detailed `PointCloud2` result table
+- `/rmp_camera/proximity_esdf_bearing_markers`: RViz forward/direction arrows and labels
+
+Read the current angle array with `ros2 topic echo /rmp_camera/proximity_esdf_angles_deg`.
+Its four entries correspond to `tof6_1_L`, `tof6_1_F`, `tof6_1_R`, and `tof6_1_U` in that
+order. A `NaN` entry means no angle was associated with that sensor's range.
+Inspect `ros2 topic echo /rmp_camera/proximity_esdf_bearing_status` for the
+reason. A `bearing_deg` shown in a status with `valid=0` is only an ESDF
+candidate; it is not the angle of the obstacle reported by that sensor.
+
+The ECAN driver values are converted from millimetres to metres with
+`range_scale: 0.001`. `update_esdf` defaults to `false`, so this diagnostic node
+reads the periodically updated ESDF without forcing another ESDF update.
+The `PointCloud2` `status_code` is `0=matched`, `1=no_range`,
+`2=range_out_of_bounds`, `3=missing_tf`, `4=no_esdf_bearing`,
+`5=range_mismatch`, `6=behind_sensor`. A row with `valid=0` can still contain the unassociated
+ESDF hypothesis for diagnosis. The proximity driver's fixed `field_of_view`
+is diagnostic only; it is not used to reject fused ToF/capacitive readings.
+An ESDF candidate behind the configured sensor forward axis is rejected even
+if its distance happens to match the sensor reading.
+
+`sensor_surface_offsets_m` defaults to zero, and `max_range_error_m=0.10` is an
+initial gate. Measure sensor surface offsets and calibrate the gate before
+interpreting angle error physically. The NVBlox service exposes the static 3D
+ESDF, so a dynamic obstacle absent from that field yields no matching angle.
+
+## Proximity versus vision-surface distance experiment
+
+For the current four-sensor experiment, run
+`proximity_vision_distance.launch.py` instead of the older sphere comparator.
+It compares changed ToF readings with three independent vision sources:
+the **static** 3D ESDF returned by `/nvblox_node/get_esdf_and_gradient`,
+`/nvblox_node/dynamic_points`, and `/rmp_camera/human_points`. It never reads
+the combined obstacle sphere cloud. The range/topic-to-frame mapping is
+`/proximity_distance1..4` to `tof6_1_L/F/R/U` in that order.
+
+The node gets the ToF origin and forward axis from TF, excludes points inside
+fresh robot collision spheres, and searches a configurable narrow tube along
+the forward axis. For each source it reports the first supported visible
+surface and `vision - ToF` independently. The selected vision distance is the
+nearest source result, selected **without** using the ToF reading. Thus a
+large error remains visible; it is not hidden by choosing a farther point
+which happens to agree with the sensor. The tube radius (default 7.5 cm) is a
+diagnostic search width, **not** a measured ToF field of view. Use one visible
+target directly in front of a stationary sensor for initial comparisons.
+
+When the ECAN and D435 pipeline launches are already running, build and
+start only this comparator:
+
+```bash
+cd /home/son_rb/rb_ws
+source /opt/ros/humble/setup.bash
+colcon build --packages-select rmp_camera --symlink-install
+source install/setup.bash
+ros2 launch rmp_camera proximity_vision_distance.launch.py
+```
+
+In another sourced terminal, read the four-entry error array and the
+source-specific diagnostics:
+
+```bash
+ros2 topic echo /rmp_camera/proximity_vision_distance_error_m
+ros2 topic echo /rmp_camera/proximity_vision_distance_status
+```
+
+The status has `static_esdf_distance_m`, `dynamic_points_distance_m`, and
+`human_points_distance_m` with separate residuals and missing-data reasons.
+If the vision sources disagree by more than the configured 10 cm tolerance,
+the status is `sources_disagree`; the nearest source and its error are still
+shown for diagnosis.
+The array has `NaN` for sensors not compared on that update. A `1.000 m` ToF
+return is treated as saturation and excluded. The launch publishes the robot
+URDF TF tree; use `run_robot_tf:=false` if that same tree is already published.
+Robot collision sphere markers must still be produced by the D435 pipeline
+because they identify robot geometry to exclude from the comparison. These
+robot markers are not used as obstacle candidates. A close vision distance
+alone does not prove that a scalar ToF reading came from the same object.
+When an exact sensor TF is a few milliseconds newer than the latest joint TF,
+the comparator permits a latest-TF fallback only within 50 ms and reports
+`sensor_tf_lookup_mode` and `sensor_tf_stamp_delta_s` in diagnostics.
+
+## Legacy proximity versus fused-sphere distance experiment
+
+`proximity_sphere_distance_node` checks the four active ranges against
+`/rmp_camera/combined_obstacle_sphere_cloud` without calculating an obstacle
+angle. The configured order is `/proximity_distance1` through `4` mapped to
+`tof6_1_L`, `tof6_1_F`, `tof6_1_R`, and `tof6_1_U`. It compares only when a
+sensor's range changes by at least `range_change_epsilon_m` (default 1 mm),
+at most 5 times per second. It finds the nearest vision sphere surface in a
+configurable forward cone. It then reports `vision - sensor` in metres. The
+vision candidate is selected independently of the sensor reading, so a large
+error remains visible instead of selecting a farther sphere that happens to
+match the reading. Surface distance uses `raw_radius`, while `output_radius`
+includes collision margins and is not used for this measurement.
+
+Build the package once after adding the diagnostic node:
+
+```bash
+cd /home/son_rb/rb_ws
+source /opt/ros/humble/setup.bash
+colcon build --packages-select rmp_camera --symlink-install
+source install/setup.bash
+```
+
+Run the ECAN driver and the D435 sphere pipeline in separate terminals, then
+start the comparator in a third terminal. If either upstream launch is already
+running, keep it running rather than starting a duplicate.
+
+```bash
+cd /home/son_rb/rb_ws
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+ros2 launch ecan_driver proximity_sensor.launch.py
+```
+
+```bash
+cd /home/son_rb/rb_ws
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+ros2 launch rmp_camera d435_nvblox_dynamic_spheres.launch.py \
+  source:=camera use_sim_time:=false run_realsense:=true \
+  run_rb10_joint_state_source:=true run_robot_collision_spheres:=true \
+  run_robot_self_filter:=false run_robot_obstacle_filters:=true \
+  run_people_segmentation:=true run_human_obstacle_spheres:=true \
+  integrated_sphere_cover:=true sphere_observation_guard:=off \
+  esdf_trim_z_min_cm:=10 run_rviz:=true record_debug_data:=false
+```
+
+```bash
+cd /home/son_rb/rb_ws
+source /opt/ros/humble/setup.bash
+source install/setup.bash
+ros2 launch rmp_camera proximity_sphere_distance.launch.py
+```
+
+The comparator publishes four-entry arrays in the frame order above:
+`/rmp_camera/proximity_sphere_sensor_distance_m`,
+`/rmp_camera/proximity_sphere_vision_distance_m`, and
+`/rmp_camera/proximity_sphere_distance_error_m`. Read the error array with
+`ros2 topic echo /rmp_camera/proximity_sphere_distance_error_m` and inspect
+`/rmp_camera/proximity_sphere_distance_status` for the selected sphere source,
+radius, candidate count, and failure reason. Invalid/unavailable entries are
+`NaN`. The launch starts a robot state publisher for the ToF frames; set
+`run_robot_tf:=false` when another publisher already provides that TF tree.
+
+The default forward cone half-angle is an exploratory 30 degrees. The ECAN
+driver's `field_of_view=0.1` is a fixed placeholder for the fused distance,
+not a calibrated angular response. Compare a stationary robot with a single
+object first, then adjust `candidate_half_angle_deg`, the sensor surface
+offsets, and `distance_agreement_m` in
+`config/proximity_sphere_distance.yaml`. The combined cloud is republished
+with a fresh timestamp even when static spheres are cached; its timestamp
+alone does not prove that each obstacle was just observed.
