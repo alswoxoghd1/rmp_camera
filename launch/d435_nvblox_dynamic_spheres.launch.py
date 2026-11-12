@@ -29,6 +29,7 @@ from launch.launch_description_sources import PythonLaunchDescriptionSource
 from launch.substitutions import EnvironmentVariable, LaunchConfiguration
 from launch_ros.actions import ComposableNodeContainer, LoadComposableNodes, Node
 from launch_ros.descriptions import ComposableNode
+from rmp_camera.launch_guard import hold_single_launch
 
 
 DEBUG_RECORD_TOPICS = (
@@ -281,6 +282,14 @@ def _launch_setup(context):
         raise RuntimeError("debug_bag_name must be one non-empty directory name")
     depth_image_topic = LaunchConfiguration(
         "depth_image_topic").perform(context).strip()
+    depth_backend = LaunchConfiguration("depth_backend").perform(context).strip()
+    if depth_backend not in ("realsense", "ess"):
+        raise ValueError("depth_backend must be realsense or ess")
+    ess_enabled = depth_backend == "ess"
+    depth_camera_info_topic = "/camera0/camera/depth/camera_info"
+    if ess_enabled:
+        depth_image_topic = "/rmp_camera/ess/depth/image_rect_raw"
+        depth_camera_info_topic = "/rmp_camera/ess/depth/camera_info"
     bag_cycle = _as_bool(LaunchConfiguration("_bag_cycle").perform(context))
     source = source_override or str(experiment["source"])
     use_sim_time = _as_bool(sim_override) if sim_override else _as_bool(experiment["use_sim_time"])
@@ -288,6 +297,10 @@ def _launch_setup(context):
         use_sim_time = True
     if source not in ("camera", "bag"):
         raise RuntimeError("source must be 'camera' or 'bag'")
+    if source == "camera":
+        hold_single_launch("vision")
+    if ess_enabled and source != "camera":
+        raise RuntimeError("The ESS backend currently requires source=camera")
     if record_debug_data and source == "bag" and repeat_bag and not bag_cycle:
         raise RuntimeError(
             "record_debug_data cannot be combined with repeat_bag; record "
@@ -625,6 +638,15 @@ def _launch_setup(context):
             },
         ]
         camera_serial = str(experiment["camera_serial_number"]).strip()
+        if ess_enabled:
+            if camera_serial != "117322070340":
+                raise RuntimeError("ESS baseline and geometry are calibrated for D435i 117322070340")
+            camera_parameters.append({
+                "depth_module.depth_profile": "848x480x30",
+                "depth_module.infra_profile": "848x480x30",
+                "enable_infra1": True, "enable_infra2": True, "enable_sync": True,
+                "depth_module.emitter_on_off": False, "depth_module.emitter_enabled": 0,
+            })
         if camera_serial:
             camera_parameters.append({"serial_no": camera_serial})
         input_actions.append(LoadComposableNodes(
@@ -670,6 +692,14 @@ def _launch_setup(context):
             arguments=["--ros-args", "--log-level", log_level]),
     ])
     actions.extend(input_actions)
+    if ess_enabled:
+        actions.append(IncludeLaunchDescription(PythonLaunchDescriptionSource(
+            package_file("rmp_camera", "launch/ess_depth.launch.py")),
+            launch_arguments={
+                "ess_engine_file": LaunchConfiguration("ess_engine_file"),
+                "ess_threshold": LaunchConfiguration("ess_threshold"),
+                "ess_max_rate_hz": LaunchConfiguration("ess_max_rate_hz"),
+            }.items()))
     if run_people_segmentation:
         segmentation_launch = package_file(
             "nvblox_examples_bringup", "launch/perception/segmentation.launch.py")
@@ -759,7 +789,7 @@ def _launch_setup(context):
                 experiment_config,
                 {
                     "input_depth_topic": validated_depth_topic,
-                    "camera_info_topic": "/camera0/camera/depth/camera_info",
+                    "camera_info_topic": depth_camera_info_topic,
                     "robot_sphere_marker_topic": robot_marker_topic,
                     "output_depth_topic": self_filter_output_depth_topic,
                     "predicted_depth_topic":
@@ -798,7 +828,7 @@ def _launch_setup(context):
                     "run_integrated_esdf_query").perform(context)) else "nvblox::NvbloxNode"),
                 remappings=[
                     ("camera_0/depth/image", nvblox_depth_image_topic),
-                    ("camera_0/depth/camera_info", "/camera0/camera/depth/camera_info"),
+                    ("camera_0/depth/camera_info", depth_camera_info_topic),
                     ("camera_0/color/image", "/camera0/camera/color/image_raw"),
                     ("camera_0/color/camera_info", "/camera0/camera/color/camera_info")],
                 # Last file wins: base -> RealSense -> dynamics -> experiment.
@@ -1008,6 +1038,12 @@ def generate_launch_description():
             description=(
                 "Raw depth input before optional edge/robot filters; use raw depth when a bag "
                 "has no splitter output")),
+        DeclareLaunchArgument("depth_backend", default_value="realsense",
+            description="realsense|ess; ESS publishes depth on the same native pixel grid"),
+        DeclareLaunchArgument("ess_engine_file", default_value=
+            "/home/son_rb/rb_ws/.ess_runtime/models/dnn_stereo_disparity_v4.1.0_onnx/ess.engine"),
+        DeclareLaunchArgument("ess_threshold", default_value="0.4"),
+        DeclareLaunchArgument("ess_max_rate_hz", default_value="15.0"),
         DeclareLaunchArgument(
             "_bag_cycle", default_value="false",
             description="Internal flag for one resettable rosbag playback pass"),

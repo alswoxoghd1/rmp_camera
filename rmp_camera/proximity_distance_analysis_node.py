@@ -11,6 +11,7 @@ from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
 
 from rmp_camera.proximity_distance_analysis_core import DistanceAnalysisRecorder
+from rmp_camera.proximity_distance_plot import save_distance_plots
 
 
 class ProximityDistanceAnalysisNode(Node):
@@ -71,8 +72,6 @@ class ProximityDistanceAnalysisNode(Node):
         self.get_logger().info("; ".join(items))
 
     def _stop(self):
-        self.recorder.finish()
-        self.get_logger().info(f"Finished. TXT={self.recorder.path}")
         rclpy.shutdown()
 
 
@@ -88,6 +87,14 @@ def main(args=None):
         if node is not None:
             node.recorder.finish()
             print(f"Saved distance analysis TXT: {node.recorder.path}", flush=True)
+            try:
+                plots = save_distance_plots(node.recorder.path)
+                if not plots:
+                    print("No sensor rows received; no graph created.", flush=True)
+                for plot in plots:
+                    print(f"Saved distance graph PNG: {plot}", flush=True)
+            except Exception as error:
+                print(f"Could not create distance graph: {error}", flush=True)
             node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

@@ -79,7 +79,7 @@ class ProximityVoxelDistanceNode(Node):
             "distance_rate_hz": 10.0,
             "static_query_rate_hz": 2.0,
             "max_search_distance_m": 1.5,
-            "min_component_voxels": 10,
+            "min_component_voxels": 5,
             "workspace_min_m": [-0.5, -1.0, 0.1],
             "workspace_max_m": [1.4, 1.0, 1.8],
             "workspace_bounds_topic": "/rmp_camera/esdf_medial_query_bounds",
@@ -90,6 +90,7 @@ class ProximityVoxelDistanceNode(Node):
             "robot_marker_topic": "/rmp_camera/robot_collision_sphere_markers",
             "max_sensor_tf_age_s": 0.15,
             "max_cloud_age_s": 0.5,
+            "max_dynamic_cloud_age_s": 0.8,
             "max_depth_age_s": 0.5,
             "max_static_cache_age_s": 1.0,
             "max_source_sensor_delta_s": 0.35,
@@ -120,6 +121,7 @@ class ProximityVoxelDistanceNode(Node):
         self.workspace_max = np.asarray(self.workspace_max_m, dtype=float)
         positive = (self.voxel_size_m, self.distance_rate_hz, self.static_query_rate_hz,
                     self.max_search_distance_m, self.max_sensor_tf_age_s, self.max_cloud_age_s,
+                    self.max_dynamic_cloud_age_s,
                     self.max_depth_age_s, self.max_static_cache_age_s, self.max_robot_age_s,
                     self.static_query_timeout_s, self.robot_history_s,
                     self.max_source_sensor_delta_s, self.max_robot_source_delta_s,
@@ -209,6 +211,8 @@ class ProximityVoxelDistanceNode(Node):
             "closer supported regions switch immediately without confirmation; "
             f"all four sensors at up to {self.distance_rate_hz:g}Hz, "
             f"read-only static query {self.static_query_rate_hz:g}Hz. "
+            f"Cloud age limits: dynamic={self.max_dynamic_cloud_age_s:g}s, "
+            f"human={self.max_cloud_age_s:g}s. "
             f"Cloud comparisons match nearest buffered range within {self.max_cloud_range_stamp_delta_s:g}s; "
             f"static comparisons use latest fresh range (scale={self.range_scale:g}); "
             "error=vision_distance-range_distance. "
@@ -255,6 +259,9 @@ class ProximityVoxelDistanceNode(Node):
                     f"Following sphere workspace: {lo.tolist()}..{hi.tolist()} ({self.target_frame})")
             return
 
+    def _cloud_age_limit(self, source):
+        return self.max_dynamic_cloud_age_s if source == "dynamic" else self.max_cloud_age_s
+
     def _cloud(self, source, message):
         history = self.cloud_histories.setdefault(source, deque(maxlen=self.cloud_history_max_frames))
         previous = history[-1] if history else None
@@ -262,7 +269,7 @@ class ProximityVoxelDistanceNode(Node):
             return  # Same/reordered frames do not refresh observation freshness.
         entry = {"message": message, "received": time.monotonic()}
         history.append(entry)
-        while len(history) > 1 and entry["received"] - history[0]["received"] > self.max_cloud_age_s:
+        while len(history) > 1 and entry["received"] - history[0]["received"] > self._cloud_age_limit(source):
             history.popleft()
         self.clouds[source] = entry
 
@@ -274,12 +281,13 @@ class ProximityVoxelDistanceNode(Node):
         """
         result = {}
         for source, history in self.cloud_histories.items():
+            age_limit = self._cloud_age_limit(source)
             newest_poses = None
             for entry in reversed(history):
                 stamp = entry["message"].header.stamp
-                if not self._fresh(seconds(stamp), entry["received"], now, ros_now, self.max_cloud_age_s):
+                if not self._fresh(seconds(stamp), entry["received"], now, ros_now, age_limit):
                     continue
-                poses = self._sensors(ros_now, stamp)
+                poses = self._sensors(ros_now, stamp, max_age_s=age_limit)
                 if newest_poses is None:
                     newest_poses = poses
                 if any(p["position"] is not None for p in poses):
@@ -404,7 +412,7 @@ class ProximityVoxelDistanceNode(Node):
         geometry = min(self.robot_history, key=lambda item: abs(item[0] - stamp))
         return geometry if abs(geometry[0] - stamp) <= self.max_robot_source_delta_s else None
 
-    def _sensors(self, ros_now, at_stamp=None):
+    def _sensors(self, ros_now, at_stamp=None, *, max_age_s=None):
         sensors = []
         for index, frame in enumerate(self.sensor_frames):
             state = {"frame": frame, "position": None, "status": "missing_sensor_tf"}
@@ -413,7 +421,9 @@ class ProximityVoxelDistanceNode(Node):
                     self.target_frame, frame, Time.from_msg(at_stamp) if at_stamp is not None else Time(),
                     timeout=Duration(seconds=0.0))
                 stamp = seconds(at_stamp) if at_stamp is not None else seconds(transform.header.stamp)
-                age_limit = self.max_cloud_age_s if at_stamp is not None else self.max_sensor_tf_age_s
+                age_limit = self.max_sensor_tf_age_s
+                if at_stamp is not None:
+                    age_limit = self.max_cloud_age_s if max_age_s is None else max_age_s
                 if stamp > 0 and not -self.future_stamp_tolerance_s <= ros_now - stamp <= age_limit:
                     raise ValueError("stale_sensor_tf")
                 t, q = transform.transform.translation, transform.transform.rotation
@@ -555,6 +565,8 @@ class ProximityVoxelDistanceNode(Node):
                 return None, report
             indices = entry["indices"]
         else:
+            age_limit = self._cloud_age_limit(source)
+            report["max_age_s"] = age_limit
             entry = self.clouds.get(source)
             if entry is None:
                 return None, report
@@ -562,7 +574,7 @@ class ProximityVoxelDistanceNode(Node):
             stamp = seconds(message.header.stamp)
             report.update(stamp_s=stamp, header_age_s=ros_now-stamp,
                           receive_age_s=now-entry["received"])
-            if not self._fresh(stamp, entry["received"], now, ros_now, self.max_cloud_age_s):
+            if not self._fresh(stamp, entry["received"], now, ros_now, age_limit):
                 report["status"] = "stale_cloud"
                 return None, report
             if "indices" not in entry:
@@ -818,6 +830,7 @@ class ProximityVoxelDistanceNode(Node):
             if comparison["comparison_sample_is_new"]:
                 self.raw_min_error_scalar_pubs[i].publish(Float32(data=raw_error))
             values = {"sensor_frame": sensor["frame"], "distance_m": distance,
+                      "depth_topic": getattr(self, "depth_topic", ""),
                       "distance_definition": ("sensor_surface_reference_point_to_huber_selected_observation"
                                               if robust and hit else
                                               "sensor_surface_reference_point_to_observation_centroid"

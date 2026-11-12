@@ -21,8 +21,19 @@ source /tmp/rmp_integrated_esdf_build/install/setup.bash
 ros2 launch rmp_camera proximity_distance_analysis.launch.py sensor_id:=3
 ```
 
-실험을 마치면 **Ctrl+C**를 누른다. 데이터와 요약 통계를 같은 TXT에 저장한다.
+실험을 마치면 **Ctrl+C**를 누른다. 데이터와 요약 통계를 같은 TXT에 저장하고,
+같은 폴더에 센서별 PNG 그래프를 생성한다. 그래프는 종료할 때 생성되며 실시간 창은 열지 않는다.
+위부터 센서·비전 거리, 오차(비전−센서), 소스별 거리 후보를 cm 단위로 표시한다.
+정적/동적/사람 선택은 색으로 구분하고 오차 그래프의 녹색 영역은 ±3cm다.
+검은 근접센서 선은 기록된 `sensor_distance_m`을 비전 계산·비교 성공 여부와 무관하게 모두 표시한다.
+오래됨이나 시각 불일치 상태의 기록값도 표시하며, 값이 없거나 비유한 값인 곳만 선을 끊는다.
+비전 점과 오차는 기존처럼 `comparison_status=valid`인 행만 표시한다.
+센서값을 보간하거나 오차 통계를 바꾸지 않으며, 이 선은 별도 토픽의 전체 수신 이력이 아닌 TXT에 남은 값이다.
+소스별 후보는 해당 시각 진단에 기록된 값이다.
+수신 행이 없는 센서는 그래프를 생성하지 않는다. 그래프 생성 오류가 나도 TXT는 남는다.
 파일명은 `sensor3_날짜_시각_마이크로초.txt`이고 시작/종료 로그에 전체 경로가 출력된다.
+PNG는 같은 이름에 `_sensor3_analysis.png`를 붙인다. `sensor_id:=0`은 하나의 TXT와
+수신된 센서별 PNG를 각각 만든다. 그래프 생성에는 `python3-matplotlib`이 필요하다.
 기본 저장 폴더는 `/home/son_rb/rb_ws/src/rmp_camera/experiment_records/proximity_distance`다.
 기존 파일은 덮어쓰지 않으며 기록마다 새 파일을 만든다.
 

@@ -26,8 +26,9 @@ URDF 원점 사이 12cm에서 대칭으로 안쪽 5mm씩 이동한다는 가정�
 
 - 네 센서를 매 tick 함께 계산: 최대 10Hz.
 - 정적 ESDF 읽기: 2Hz, 성공 결과 캐시 최대 1초.
-- 동적/사람: 소스별 최근 메시지를 최대 32프레임/수신 나이 0.5초 이내로 보관한다.
-  메시지 나이도 최대 0.5초이며, 해당 시각의 TF를 조회할 수 있는 가장 최신 프레임을
+- 동적/사람: 소스별 최근 메시지를 최대 32프레임 보관한다. 수신 나이와 메시지 나이는
+  동적 `max_dynamic_cloud_age_s=0.8`초, 사람 `max_cloud_age_s=0.5`초 이내로 제한한다.
+  같은 소스별 한계를 과거 센서 TF 조회에도 적용하고, 해당 시각의 TF를 조회할 수 있는 가장 최신 프레임을
   사용한다. 최신 프레임의 TF가 미래 외삽으로 실패하면 이전의 신선한 프레임을 사용하고,
   모든 프레임의 TF가 없으면 그 소스를 제외한다. 최신 TF로 대체하지 않는다.
   중복/역순 header stamp는 새 프레임으로 받지 않는다. 선택된 프레임을 처음 처리할 때 복셀화한다.
@@ -222,6 +223,12 @@ sensor_distance_m은 마지막 수신값 자체이므로 오래되거나 범위 
 `latest_sensor_tf_stamp_s`는 현재 자세다. 거리선은 계산 시각의 센서 위치에서 시작하고
 별도 센서 TF 축 표시는 최신 자세를 보여 준다.
 
+점군 유효기간은 런치 인자 `max_dynamic_cloud_age_s:=0.8`로 동적 소스만 조정한다.
+사람은 YAML의 `max_cloud_age_s=0.5`를 유지하며, static 캐시·깊이·센서 신선도와
+장애물 구 생성·융합의 유지시간은 바꾸지 않는다. `/status`와 TXT의 `details_json`에는
+`dynamic_max_age_s`, `human_max_age_s`로 적용 한계를 남긴다.
+유효기간 내에서 같은 점군을 유지해도 중복 비교는 새 표본으로 기록하지 않는다.
+
 입력 점군의 header와 센서 메시지 시각을 맞추는 방식이다. 점군 header가 촬영 시각을
 유지하지 않거나 센서 메시지가 실제 측정 시각 대신 발행 시각을 쓰면 내부 처리/필터 지연은
 남는다. 정적 ESDF의 관측 시각은 여전히 알 수 없으며 정적 비교 방식은 바꾸지 않는다.
@@ -274,7 +281,7 @@ base_link 기준 XY 반경 2m로 더 넓다. 새 거리 노드는 위 **정적 s
 계산 영역, 검색 ROI, 입력 시각 및 현재 로봇 필터를 통과한 복셀을 중복 제거한 뒤,
 센서별 사용 가능한 소스의 통합 복셀에서 6-neighbor 연결군을 찾는다. X/Y/Z 각 축의
 양방향으로 한 칸씩 붙은 복셀만 연결하며 대각선은 연결하지 않는다. 기본
-`min_component_voxels=10`이므로 1~9개 연결군 전체를 제외하고, 10개 이상이면
+`min_component_voxels=5`이므로 1~4개 연결군 전체를 제외하고, 5개 이상이면
 끝부분을 포함해 연결군 전체를 유지한다. 여러 소스가 같은 칸을 관측해도 한 개로 센다.
 
 연결군 검사는 센서 앞쪽 조건을 적용하기 전에 수행한다. 그다음 앞쪽 후보에서
@@ -289,9 +296,9 @@ selected_component_voxel_count를 기록한다. 모든 사용 가능한 후보�
 작은 연결군을 제거한 목록을 표시한다. 센서별 소스 동기화 조건에 따라 거리 계산에
 사용하는 연결군이 공유 RViz 목록보다 줄어들 수 있다.
 
-실제 작은 장애물도 10개 미만으로 관측되면 제외되며, 10개 이상 뭉친 잡음은 통과할 수
+실제 작은 장애물도 5개 미만으로 관측되면 제외되며, 5개 이상 뭉친 잡음은 통과할 수
 있다. 초기 실험에서 최근접 표면 보존과 제거 개수를 함께 확인해 임곗값을 조정한다.
-런치 인자 `min_component_voxels:=10`으로 값을 지정할 수 있다.
+런치 인자 `min_component_voxels:=5`로 값을 지정할 수 있다.
 
 정적 ESDF 조회 응답에는 지도 시각이 없다. 따라서 정적 결과에는 캐시 생성 나이와
 깊이 입력 신선도를 검사하고, esdf_snapshot_stamp/개별 표면 관측 나이는 unknown으로
@@ -352,7 +359,7 @@ ros2 launch rmp_camera proximity_voxel_distance.launch.py \
   huber_local_radius_m:=0.05 huber_delta_m:=0.01 huber_min_points:=5 \
   huber_track_region:=true \
   distance_rate_hz:=10.0 static_query_rate_hz:=2.0 \
-  min_component_voxels:=10 run_robot_tf:=true run_rviz:=true
+  min_component_voxels:=5 run_robot_tf:=true run_rviz:=true
 ```
 
 같은 URDF의 robot_state_publisher가 이미 있으면 run_robot_tf:=false를 붙인다.
@@ -364,7 +371,7 @@ ToF 거리와 비교할 때는 터미널 2를 종료하고 다음 명령으로 �
 ros2 launch rmp_camera proximity_voxel_distance.launch.py \
   range_source:=tof \
   distance_rate_hz:=10.0 static_query_rate_hz:=2.0 \
-  min_component_voxels:=10 run_robot_tf:=true run_rviz:=true
+  min_component_voxels:=5 run_robot_tf:=true run_rviz:=true
 ```
 
 터미널 3: 네 센서 거리(m), 순서 L,F,R,U.

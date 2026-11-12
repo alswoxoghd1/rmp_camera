@@ -37,7 +37,7 @@ proximity_voxel_distance_node:
     max_search_distance_m: 1.5
     # Face-connected components in the deduplicated eligible union; keep all
     # voxels (including endpoints) when component size is at least this value.
-    min_component_voxels: 10
+    min_component_voxels: 5
     # Shared region for static/dynamic/human voxels. Fallback matches the camera
     # command with esdf_trim_z_min_cm:=10; live static-sphere bounds take priority.
     workspace_min_m: [-0.5, -1.0, 0.1]
@@ -49,7 +49,8 @@ proximity_voxel_distance_node:
     depth_topic: /camera0/realsense_splitter_node/output/depth
     robot_marker_topic: /rmp_camera/robot_collision_sphere_markers
     max_sensor_tf_age_s: 0.15
-    max_cloud_age_s: 0.5
+    max_cloud_age_s: 0.5 # Human cloud header/receive age limit.
+    max_dynamic_cloud_age_s: 0.8 # Dynamic-only limit; includes history and historical sensor TF.
     max_depth_age_s: 0.5
     max_static_cache_age_s: 1.0
     max_source_sensor_delta_s: 0.35

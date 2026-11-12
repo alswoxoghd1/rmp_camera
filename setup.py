@@ -61,6 +61,7 @@ setup(
             "robot_pointcloud_filter_node = rmp_camera.robot_pointcloud_filter_node:main",
             "robot_depth_mask_node = rmp_camera.robot_depth_mask_node:main",
             "depth_edge_filter_node = rmp_camera.depth_edge_filter_node:main",
+            "ess_depth_node = rmp_camera.ess_depth_node:main",
             "depth_to_pointcloud_node = rmp_camera.depth_to_pointcloud_node:main",
             "vision_closest_obstacle_node = rmp_camera.vision_closest_obstacle_node:main",
             "obstacle_body_sphere_node = rmp_camera.obstacle_body_sphere_node:main",

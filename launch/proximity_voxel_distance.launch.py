@@ -9,14 +9,21 @@ from launch.conditions import IfCondition
 from launch.substitutions import Command, LaunchConfiguration
 from launch_ros.actions import Node
 from launch_ros.parameter_descriptions import ParameterValue
+from rmp_camera.launch_guard import hold_single_launch
+
+
+def _guard_launch(context):
+    hold_single_launch("proximity_distance")
+    return []
 
 
 def _distance_node(context):
+    hold_single_launch("proximity_distance")
     parameters = [LaunchConfiguration("config_file"), {
         name: ParameterValue(LaunchConfiguration(name), value_type=float)
         for name in ("distance_rate_hz", "static_query_rate_hz", "robot_radius_shrink_m",
                      "huber_local_radius_m", "huber_delta_m", "huber_region_match_distance_m",
-                     "huber_switch_margin_m", "huber_track_max_gap_s")
+                     "huber_switch_margin_m", "huber_track_max_gap_s", "max_dynamic_cloud_age_s")
     }, {"min_component_voxels": ParameterValue(
             LaunchConfiguration("min_component_voxels"), value_type=int),
         "use_sim_time": ParameterValue(LaunchConfiguration("use_sim_time"), value_type=bool),
@@ -31,6 +38,9 @@ def _distance_node(context):
         "huber_switch_frames": ParameterValue(
             LaunchConfiguration("huber_switch_frames"), value_type=int)}]
     source = LaunchConfiguration("range_source").perform(context)
+    depth_topic = LaunchConfiguration("depth_topic").perform(context).strip()
+    if depth_topic:
+        parameters.append({"depth_topic": depth_topic})
     if source != "config":
         parameters.append({"range_topics": [f"/{source}_distance{i}" for i in range(1, 5)]})
     return [Node(package="rmp_camera", executable="proximity_voxel_distance_node",
@@ -45,9 +55,13 @@ def generate_launch_description():
         DeclareLaunchArgument("range_source", default_value="config",
                              choices=["config", "proximity", "tof"],
                              description="config: YAML range_topics; proximity/tof: distance1..4 topics"),
+        DeclareLaunchArgument("depth_topic", default_value="",
+                             description="Optional current-depth freshness topic; empty uses YAML"),
         DeclareLaunchArgument("distance_rate_hz", default_value="10.0"),
         DeclareLaunchArgument("static_query_rate_hz", default_value="2.0"),
-        DeclareLaunchArgument("min_component_voxels", default_value="10"),
+        DeclareLaunchArgument("max_dynamic_cloud_age_s", default_value="0.8",
+                             description="Dynamic cloud age limit; human retains its configured limit"),
+        DeclareLaunchArgument("min_component_voxels", default_value="5"),
         DeclareLaunchArgument("use_point_representatives", default_value="true",
                              description="Use observed cloud points; false uses voxel centers"),
         DeclareLaunchArgument("cloud_distance_method", default_value="huber",
@@ -69,6 +83,7 @@ def generate_launch_description():
         DeclareLaunchArgument("use_sim_time", default_value="false"),
         DeclareLaunchArgument("urdf_path", default_value=str(package_dir / "urdf" / "rb10_1300e.urdf")),
         DeclareLaunchArgument("joint_state_topic", default_value="/rmp_camera/joint_states_urdf"),
+        OpaqueFunction(function=_guard_launch),
         Node(package="robot_state_publisher", executable="robot_state_publisher",
              name="proximity_voxel_robot_state_publisher", output="screen",
              parameters=[{"robot_description": ParameterValue(

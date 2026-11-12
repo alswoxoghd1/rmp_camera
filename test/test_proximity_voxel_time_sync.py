@@ -35,8 +35,10 @@ class Capture:
 
 
 class Offline(SimpleNamespace):
+    _cloud_age_limit = Node._cloud_age_limit
     _cloud = Node._cloud
     _cloud_sensor_poses = Node._cloud_sensor_poses
+    _source = Node._source
     _fresh = Node._fresh
     _sensors = Node._sensors
     _range_report = Node._range_report
@@ -59,6 +61,7 @@ def harness():
     n = Offline(range_histories=histories, latest_ranges=[latest] * 4,
         cloud_comparison_gate=CloudComparisonGate(), range_topics=["/range"] * 4,
         range_scale=.001, max_range_age_s=.5, future_stamp_tolerance_s=.05,
+        max_cloud_age_s=.5, max_dynamic_cloud_age_s=.8,
         max_comparison_stamp_delta_s=.2, max_cloud_range_stamp_delta_s=.03,
         clouds={"dynamic": {"message": SimpleNamespace(header=Header(stamp=stamped(100_000_000_000)))}})
     return n
@@ -113,6 +116,52 @@ def test_historical_tf_uses_exact_nanoseconds_and_cloud_age_limit():
     assert requested == [1_791_273_423_490_610_123] * 4
     assert all(p["status"] == "ready" for p in poses)
     np.testing.assert_allclose(poses[0]["position"], [.3, 0, 0])
+    # A fresh-enough dynamic cloud must not be rejected by the historical TF's
+    # former shared 0.5s limit; human keeps that limit.
+    ros_now = target.sec + target.nanosec * 1e-9 + .6
+    dynamic = n._sensors(ros_now, target, max_age_s=n._cloud_age_limit("dynamic"))
+    human = n._sensors(ros_now, target, max_age_s=n._cloud_age_limit("human"))
+    assert all(p["status"] == "ready" for p in dynamic)
+    assert all(p["position"] is None for p in human)
+
+
+@pytest.mark.parametrize("source,header_age,receive_age,usable", [
+    ("dynamic", .6, .6, True),
+    ("dynamic", .79, .79, True),
+    ("dynamic", .81, .3, False),
+    ("dynamic", .3, .81, False),
+    ("human", .6, .6, False),
+    ("human", .49, .49, True),
+])
+def test_source_freshness_relaxes_only_dynamic(source, header_age, receive_age, usable):
+    n = harness()
+    now = time.monotonic()
+    n.__dict__.update(voxel_size_m=.05, origin=np.zeros(3),
+        workspace_min=np.full(3, -1.), workspace_max=np.full(3, 2.),
+        max_search_distance_m=1.5)
+    n._geometry_at = lambda stamp: (stamp, now, np.empty((0, 3)), np.empty(0))
+    n.clouds = {source: {
+        "message": SimpleNamespace(header=Header(stamp=stamped(100_000_000_000))),
+        "received": now - receive_age,
+        "indices": np.array([[10, 0, 0]]), "input_point_count": 1,
+    }}
+    indices, report = n._source(source, np.zeros((1, 3)), now, 100. + header_age, True)
+    assert (indices is not None) == usable
+    assert report["status"] == ("ready" if usable else "stale_cloud")
+    assert report["max_age_s"] == (.8 if source == "dynamic" else .5)
+
+
+@pytest.mark.parametrize("source,retained", [("dynamic", 2), ("human", 1)])
+def test_cloud_history_uses_each_sources_age_limit(monkeypatch, source, retained):
+    n = harness()
+    n.cloud_histories = {}
+    n.cloud_history_max_frames = 32
+    wall_now = [10.]
+    monkeypatch.setattr("rmp_camera.proximity_voxel_distance_node.time.monotonic", lambda: wall_now[0])
+    n._cloud(source, SimpleNamespace(header=Header(stamp=stamped(100_000_000_000))))
+    wall_now[0] += .6
+    n._cloud(source, SimpleNamespace(header=Header(stamp=stamped(100_600_000_000))))
+    assert len(n.cloud_histories[source]) == retained
 
 
 def test_newest_cloud_waits_for_tf_without_starving_available_earlier_frame():
@@ -126,14 +175,15 @@ def test_newest_cloud_waits_for_tf_without_starving_available_earlier_frame():
     n._cloud("dynamic", new)
     n._cloud("dynamic", old)
     assert len(n.cloud_histories["dynamic"]) == 2
-    def poses(ros_now, stamp):
+    def poses(ros_now, stamp, *, max_age_s):
+        assert max_age_s == .8
         ready = stamp.nanosec != 20_000_000
         return [{"position": np.zeros(3) if ready else None} for _ in range(4)]
     n._sensors = poses
     result = n._cloud_sensor_poses(100.1, time.monotonic())
     assert n.clouds["dynamic"]["message"] is old
     assert result["dynamic"][0]["position"] is not None
-    n._sensors = lambda *args: [{"position": np.zeros(3)} for _ in range(4)]
+    n._sensors = lambda *args, **kwargs: [{"position": np.zeros(3)} for _ in range(4)]
     n._cloud_sensor_poses(100.1, time.monotonic())
     assert n.clouds["dynamic"]["message"] is new
 
