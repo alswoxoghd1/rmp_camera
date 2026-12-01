@@ -180,7 +180,7 @@ def intervals(rows, key, origin, gap_ns):
             for state, start, end in runs]
 
 
-def distance_rows(messages, sensor_id, origin, gap_ns):
+def distance_rows(messages, sensor_id, origin, gap_ns, range_scale):
     diag, fusion, ranges = [], [], []
     for received, msg in messages[STATUS]:
         for status in msg.status:
@@ -204,7 +204,7 @@ def distance_rows(messages, sensor_id, origin, gap_ns):
                        "proximity_stamp_ns": stamp_ns(msg.proximity_stamp)})
     for received, msg in messages[f"/proximity_distance{sensor_id}"]:
         ranges.append({"received_ns": received, "stamp_ns": stamp_ns(msg.header.stamp),
-                       "proximity_m": msg.range})
+                       "proximity_raw": msg.range, "proximity_m": msg.range * range_scale})
     fusion.sort(key=lambda row: row["stamp_ns"])
 
     methods = Counter(row["method"] for row in fusion)
@@ -349,7 +349,7 @@ def display_report(messages, sensor_id, origin, gap_ns):
 
 def write_sensor_csv(path, rows, origin):
     columns = ("stream", "received_s", "tick_s", "received_ns", "stamp_ns", "status", "source", "method",
-               "proximity_m", "vision_m", "fused_m", "error_m", "comparison_status", "vision_fraction",
+               "proximity_raw", "proximity_m", "vision_m", "fused_m", "error_m", "comparison_status", "vision_fraction",
                "bearing_deg", "vision_before_ns", "vision_after_ns", "proximity_stamp_ns", "reasons")
     with path.open("x", encoding="utf-8", newline="") as stream:
         writer = csv.DictWriter(stream, fieldnames=columns)
@@ -459,11 +459,15 @@ def main():
     parser.add_argument("--output-dir", required=True, type=Path, help="Directory for the report and plots")
     parser.add_argument("--sensor", type=int, choices=range(1, 5), default=3)
     parser.add_argument("--gap-ms", type=float, default=100., help="Flag intervals strictly above this threshold")
+    parser.add_argument("--range-scale", type=float, default=.001,
+                        help="Scale raw proximity Range.range to meters (default: ECAN millimeters)")
     parser.add_argument("--zoom", nargs=2, type=float, metavar=("START_S", "END_S"),
                         help="Choose a zoom window in seconds from bag start")
     args = parser.parse_args()
     if not math.isfinite(args.gap_ms) or args.gap_ms <= 0:
         parser.error("--gap-ms must be finite and positive")
+    if not math.isfinite(args.range_scale) or args.range_scale <= 0:
+        parser.error("--range-scale must be finite and positive")
     gap_ns = int(args.gap_ms * 1e6)
     bag = args.bag.expanduser().resolve()
     output = args.output_dir.expanduser().resolve()
@@ -481,10 +485,10 @@ def main():
     duration = (end - start) / SECOND
     if args.zoom and not 0 <= args.zoom[0] < args.zoom[1] <= duration:
         parser.error("--zoom requires 0 <= START_S < END_S <= bag duration")
-    rows, sensor = distance_rows(messages, args.sensor, start, gap_ns)
+    rows, sensor = distance_rows(messages, args.sensor, start, gap_ns, args.range_scale)
     report = {
         "bag": str(bag), "bag_start_ns": start, "duration_s": duration, "gap_ms": args.gap_ms,
-        "sensor_id": args.sensor, "sensor": sensor,
+        "sensor_id": args.sensor, "range_scale": args.range_scale, "sensor": sensor,
         "pipeline": pipeline_report(topics, args.sensor, start, end, gap_ns),
         "display": display_report(messages, args.sensor, start, gap_ns),
     }

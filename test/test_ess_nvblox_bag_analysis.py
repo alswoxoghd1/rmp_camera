@@ -1,6 +1,8 @@
+from collections import defaultdict
 import struct
+from types import SimpleNamespace
 
-from rmp_camera.ess_nvblox_bag_analysis import SECOND, cdr_header_ns, intervals, timing
+from rmp_camera.ess_nvblox_bag_analysis import SECOND, cdr_header_ns, distance_rows, intervals, timing
 
 
 def test_cdr_reads_only_the_ros_header_stamp():
@@ -26,3 +28,14 @@ def test_invalid_intervals_end_at_recovery_and_split_at_silence():
         {"state": "invalid", "start_s": 20 / SECOND, "end_s": 30 / SECOND, "duration_s": 10 / SECOND},
         {"state": "invalid", "start_s": 80 / SECOND, "end_s": 90 / SECOND, "duration_s": 10 / SECOND},
     ]
+
+
+def test_raw_ecan_range_is_retained_and_scaled_to_meters():
+    stamp = SimpleNamespace(sec=1, nanosec=0)
+    sample = SimpleNamespace(header=SimpleNamespace(stamp=stamp), range=750.0)
+    messages = defaultdict(list, {"/proximity_distance3": [(SECOND, sample)]})
+
+    rows, _ = distance_rows(messages, 3, SECOND, SECOND // 10, .001)
+
+    assert rows["range"][0]["proximity_raw"] == 750.0
+    assert rows["range"][0]["proximity_m"] == .75
