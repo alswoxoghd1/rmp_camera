@@ -25,7 +25,7 @@ proximity_voxel_distance_node:
     cloud_distance_method: huber # nearest_centroid restores the earlier cloud method.
     huber_local_radius_m: 0.05 # Current-frame original point neighborhood; same component only.
     huber_delta_m: 0.01 # Distance residuals larger than 1 cm get smaller IRLS weights.
-    huber_min_points: 5 # Unavailable below this count; no implicit nearest-point fallback.
+    huber_min_points: 3 # Unavailable below this count; no implicit nearest-point fallback.
     huber_track_region: true # Associate current patches; a closer usable region switches immediately.
     huber_region_match_distance_m: 0.08 # Max current-point displacement from prior region anchor.
     huber_switch_margin_m: 0.0 # Deprecated/ignored; retained for older configs.
@@ -33,6 +33,11 @@ proximity_voxel_distance_node:
     huber_track_max_gap_s: 0.5 # Reacquire from the nearest usable region after a longer cloud gap.
     grid_origin_m: [0.0, 0.0, 0.0]
     distance_rate_hz: 10.0 # All four sensors each tick; not a shared 10 Hz query budget.
+    fusion_delay_ticks: 2 # Output timestamp is two distance ticks behind.
+    fusion_max_span_s: 0.32 # Maximum total interval between interpolation anchors.
+    fusion_max_step_m: 0.10 # Maximum endpoint displacement and range change across a gap.
+    fusion_proximity_half_fov_deg: 90.0 # Narrow after measuring the actual link acceptance angle.
+    fusion_angle_scale_deg: 15.0 # Experimental angular scale, not a measured sensor FOV.
     static_query_rate_hz: 2.0
     max_search_distance_m: 1.5
     # Face-connected components in the deduplicated eligible union; keep all
@@ -47,6 +52,15 @@ proximity_voxel_distance_node:
     dynamic_points_topic: /nvblox_node/dynamic_points
     human_points_topic: /rmp_camera/human_points
     depth_topic: /camera0/realsense_splitter_node/output/depth
+    target_tracking_enabled: true # Compatibility name: now a distance jump guard, not 3D tracking.
+    target_jump_threshold_m: 0.10
+    target_jump_wait_s: 0.8
+    target_forget_after_s: 1.0 # Forget an unrefreshed reference; never lock indefinitely.
+    target_tf_gap_grace_s: 0.2 # Preserve confirmations briefly on TF-only outages; no held output.
+    target_motion_enabled: true
+    target_motion_max_gap_s: 0.4
+    target_motion_max_speed_mps: 1.5
+    target_motion_tolerance_m: 0.05
     robot_marker_topic: /rmp_camera/robot_collision_sphere_markers
     max_sensor_tf_age_s: 0.15
     max_cloud_age_s: 0.5 # Human cloud header/receive age limit.

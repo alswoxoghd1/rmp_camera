@@ -1,4 +1,4 @@
-"""Record existing voxel distance diagnostics without starting hardware."""
+"""Record voxel distance diagnostics and link fusion without starting hardware."""
 
 from datetime import datetime
 import math
@@ -9,6 +9,7 @@ import rclpy
 from diagnostic_msgs.msg import DiagnosticArray
 from rclpy.executors import ExternalShutdownException
 from rclpy.node import Node
+from rclpy.time import Time
 
 from rmp_camera.proximity_distance_analysis_core import DistanceAnalysisRecorder
 from rmp_camera.proximity_distance_plot import save_distance_plots
@@ -16,6 +17,8 @@ from rmp_camera.proximity_distance_plot import save_distance_plots
 
 class ProximityDistanceAnalysisNode(Node):
     def __init__(self):
+        from rmp_camera.msg import LinkDistance
+
         super().__init__("proximity_distance_analysis_node")
         defaults = {
             "status_topic": "/rmp_camera/proximity_voxel_distance/status",
@@ -30,15 +33,24 @@ class ProximityDistanceAnalysisNode(Node):
         if self.sensor_id not in range(5) or not math.isfinite(self.duration) or self.duration < 0:
             raise ValueError("sensor_id must be 0..4 (0=all), duration_sec must be finite and >=0")
         topic = self.get_parameter("status_topic").value
+        prefix = topic[:topic.rfind("/") + 1]
+        sensor_ids = range(1, 5) if self.sensor_id == 0 else (self.sensor_id,)
+        fusion_topics = {i: f"{prefix}sensor{i}/fusion" for i in sensor_ids}
         directory = Path(self.get_parameter("output_dir").value).expanduser()
         name = "all" if self.sensor_id == 0 else f"sensor{self.sensor_id}"
         path = directory / f"{name}_{datetime.now():%Y%m%d_%H%M%S_%f}.txt"
         self.recorder = DistanceAnalysisRecorder(path, {
             "status_topic": topic, "sensor_id": self.sensor_id, "duration_sec": self.duration,
+            "fusion_topics": fusion_topics,
             "error_definition": "vision_minus_sensor", "distance_unit": "m",
         })
         self.started = time.monotonic()
         self.subscription = self.create_subscription(DiagnosticArray, topic, self._status, 100)
+        self.fusion_subscriptions = [
+            self.create_subscription(LinkDistance, fusion_topic,
+                                     lambda message, index=i: self._fusion(index, message), 100)
+            for i, fusion_topic in fusion_topics.items()
+        ]
         self.progress_timer = self.create_timer(5.0, self._progress)
         self.duration_timer = self.create_timer(self.duration, self._stop) if self.duration else None
         self.get_logger().info(f"Recording sensor={name}, topic={topic}, TXT={self.recorder.path}")
@@ -60,15 +72,39 @@ class ProximityDistanceAnalysisNode(Node):
             values.update(hardware_id=status.hardware_id, diagnostic_level=str(status.level))
             self.recorder.record(sensor_id, stamp, values, status.message, time.monotonic() - self.started)
 
+    def _fusion(self, sensor_id, message):
+        self.recorder.record_fusion(
+            sensor_id, Time.from_msg(message.header.stamp).nanoseconds, {
+                "sensor_frame": message.header.frame_id,
+                "fusion_status": message.status,
+                "vision_method": message.vision_method,
+                "vision_source": message.vision_source,
+                "fused_distance_m": message.fused_distance_m,
+                "vision_distance_m": message.vision_distance_m,
+                "proximity_distance_m": message.proximity_distance_m,
+                "bearing_deg": message.bearing_deg,
+                "vision_fraction": message.vision_fraction,
+                "vision_before_ns": Time.from_msg(message.vision_before).nanoseconds,
+                "vision_after_ns": Time.from_msg(message.vision_after).nanoseconds,
+                "proximity_stamp_ns": Time.from_msg(message.proximity_stamp).nanoseconds,
+            }, time.monotonic() - self.started)
+
     def _progress(self):
-        if not self.recorder.sensors:
-            self.get_logger().warn("No matching results yet. Start proximity_voxel_distance_node and check status_topic.")
+        sensor_ids = self.recorder.sensors.keys() | self.recorder.fusion_counts.keys()
+        if not sensor_ids:
+            self.get_logger().warn("No distance or fusion results yet. Check the distance node and topics.")
             return
         items = []
-        for sensor_id, stats in sorted(self.recorder.sensors.items()):
-            result = stats.summary()
-            items.append(f"sensor{sensor_id}: rows={stats.total}, valid={result['valid_samples']}"
-                         + (f", MAE={result['mae_m']*100:.2f}cm" if result['valid_samples'] else ""))
+        for sensor_id in sorted(sensor_ids):
+            stats = self.recorder.sensors.get(sensor_id)
+            comparison = stats.summary() if stats else {"valid_samples": 0}
+            fusion = self.recorder.fusion_counts.get(sensor_id, {})
+            item = (f"sensor{sensor_id}: rows={stats.total if stats else 0}, "
+                    f"valid={comparison['valid_samples']}")
+            if comparison["valid_samples"]:
+                item += f", MAE={comparison['mae_m']*100:.2f}cm"
+            item += f", fusion={fusion.get('finite_distance_rows', 0)}/{fusion.get('total_rows', 0)}"
+            items.append(item)
         self.get_logger().info("; ".join(items))
 
     def _stop(self):

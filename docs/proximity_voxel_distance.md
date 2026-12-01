@@ -34,15 +34,15 @@ URDF 원점 사이 12cm에서 대칭으로 안쪽 5mm씩 이동한다는 가정�
   중복/역순 header stamp는 새 프레임으로 받지 않는다. 선택된 프레임을 처음 처리할 때 복셀화한다.
   base_link로 변환한 유한한 원래 점 좌표와 복셀별 평균 좌표·점 개수도 보관한다.
 - 공통 계산 영역: 아래 설명의 정적 sphere 조회 상자 안에 중심이 있는 복셀만 사용.
-- 연결군 크기 필터: 중복 제거한 통합 복셀의 6-neighbor 연결군이 10개 이상일 때만 유지.
+- 연결군 크기 필터: 중복 제거한 통합 복셀의 6-neighbor 연결군이 5개 이상일 때만 유지.
 - 검색 범위: 각 센서 **앞쪽 반공간**에서 1.5m. 좁은 원뿔/FOV 제한 없음.
   정면은 센서 로컬 +X(`sensor_forward_axis`)를 TF 회전으로 base_link에 변환한다.
   센서 기준점 s, 정면 f, 복셀 중심 c에 대해 `(c-s) dot f > 1e-9`인 복셀만
   센서별 거리 후보로 사용한다. 정면 방향은 로봇 관절 자세에 따라 갱신한다.
   측정면에 걸친 복셀은 중심으로 앞뒤를 구분하므로 경계에서 5cm 격자 근사가 남는다.
 - 거리: 정적 ESDF는 **복셀 중심**, 사람·동적 점군은 아래의 **Huber 대표 관측점**까지의
-  유클리드 거리다. 사람/동적 소스별 대표거리와 정적 중심 거리 중 가장 작은 유효값을
-  선택한다. 정적 복셀 중심이 더 가까우면 정적 결과가 선택된다.
+  유클리드 거리다. 기본으로 유효 최소거리 후보에 아래의 급격한 거리 증가 확인을 적용한다.
+  `target_tracking_enabled:=false`이면 기존처럼 모든 소스의 유효 후보 중 최소거리를 선택한다.
 - `use_point_representatives:=false`는 모든 복셀 중심 방식,
   `cloud_distance_method:=nearest_centroid`는 기존 사람/동적 복셀별 평균점 최소거리 방식이다.
 
@@ -50,7 +50,7 @@ URDF 원점 사이 12cm에서 대칭으로 안쪽 5mm씩 이동한다는 가정�
 
 사람·동적 점군에는 다음을 **소스별·프레임별·센서별**로 적용한다.
 
-1. 영역, 로봇, 연결군 크기(10개), 센서 앞쪽 필터를 통과한 복셀에 속한 원래 점만 추출한다.
+1. 영역, 로봇, 연결군 크기(5개), 센서 앞쪽 필터를 통과한 복셀에 속한 원래 점만 추출한다.
    원래 점에도 앞쪽 반공간, 공통 영역, 1.5m 검색 한계를 적용한다.
 2. 처음에는 원래 점 중 센서 기준점에서 가장 가까운 점을 영역 기준점으로 잡는다.
    이후에는 아래의 표면 영역 연결 방식을 사용한다. 현재 영역 기준점에서 반경
@@ -65,9 +65,9 @@ URDF 원점 사이 12cm에서 대칭으로 안쪽 5mm씩 이동한다는 가정�
    발행 `distance_m`은 그 점까지의 실제 유클리드 거리다. 연속 추정값
    `huber_estimate_distance_m`과 그 값으로부터의 차이 `huber_endpoint_snap_m`도 기록한다.
    RViz 선 끝점과 거리값이 일치하고, 복셀 중심이나 합성 평균점으로 옮기지 않는다.
-5. 지역 점이 `huber_min_points=5`개 미만이면 `insufficient_local_points`, 수렴하지 않으면
+5. 지역 점이 `huber_min_points=3`개 미만이면 `insufficient_local_points`, 수렴하지 않으면
    `huber_not_converged`로 그 소스를 제외한다. 최소거리로 자동 대체하지 않는다.
-   다른 유효 소스가 있으면 그 결과를 사용한다. 점이 있지만 대표거리 조건을 만족하는
+   다른 소스도 대상 연결 검사와 현재 관측 조건을 통과해야 사용할 수 있다. 점이 있지만 대표거리 조건을 만족하는
    소스가 하나도 없으면 `no_usable_cloud_representative`와 NaN이다.
 
 세 임곗값은 초기 실험값이다. 근접센서 거리값은 지역/대표점 선택에 사용하지 않는다.
@@ -144,6 +144,86 @@ region_lost/reacquired_after_gap/reused_frame/disabled로 구분한다.
 확인해야 한다. 정적 ROI는 센서 위치 AABB+1.55m와 공통 계산 영역의 교집합이며
 최대 백만 복셀로 제한한다. 지도 복셀 크기가 5cm와 다르면
 static_voxel_size_mismatch를 표시한다.
+
+## 갑자기 멀어지는 거리의 짧은 확인
+
+거리 비교 노드의 기존 3D 대상 연결을 거리 변화 검사로 교체했다. 구 생성·융합, Nvblox,
+6방향 연결, 최소 5복셀, Huber 최소 3점은 유지한다. 근접센서 값은 선택에 사용하지 않는다.
+기존 `target_tracking_enabled` 이름을 유지하지만 이제 3D 추적이 아니라 이 검사 활성화 여부다.
+
+- 각 센서의 유효 최소거리 후보를 먼저 구한다. 소스 이름과 무관하게 처리한다.
+- 직전 정상 거리보다 100mm 미만 멀어지거나 가까워지면 즉시 반영한다.
+- 100mm 이상 멀어지면 최대 0.8초 보류한다. 보류 중 NaN, RViz는
+  `checking farther distance`, 진단은 `target_jump_pending`이다. 이전 값을 측정값으로 복제하지 않는다.
+- 원래 거리 근처 후보가 돌아오면 즉시 반영한다.
+- 0.8초 동안 비슷한 먼 후보(확인 기준 거리와 차이 100mm 미만)가 서로 다른 시각의 결과에서
+  2회 이상 확인되고 종료 시점에도 유효하면 채택한다. 같은 캐시는 확인 횟수를 늘리지 않는다.
+  점군은 원래 헤더 시각, static은 ESDF 조회 생성 시각으로 중복을 구분한다.
+  새 static 조회는 현재 표면이 새로 관측됐다는 증명이 아니므로 지도 잔상은 여전히 한계다.
+- 후보 누락이나 다른 먼 거리로 변경되면 확인 횟수를 초기화하되 0.8초 마감은 연장하지 않는다.
+  마감 때 확인이 부족하면 NaN으로 종료하고 오래된 기준을 버린다. 이후 새 유효 결과로 시작한다.
+- TF만 잠깐 누락되면 첫 누락부터 최대 0.2초 동안 확인 횟수를 보존한다. 현재 센서 TF 또는
+  마지막 확인 소스의 과거 시각 센서 TF가 없어서 유효 후보를 만들지 못한 경우에만 적용한다.
+  누락 중에는 NaN이다. 복귀 시 확인 기준 거리와 차이 100mm 미만인 **새 관측**이 있어야
+  확인을 이어간다. 같은 캐시의 재등장은 복귀 증거가 아니며 0.2초 안에서만 새 관측을 기다린다.
+  0.2초 초과, 다른 먼 후보, 일반 후보 누락(Huber·연결군·점군 신선도·로봇 형상 실패)은
+  확인 횟수를 초기화한다. TF 보존도 0.8초 마감을 연장하지 않으며 마감 시 미복귀면 NaN으로 종료한다.
+- 보류 상태가 아닐 때도 기준을 새 관측으로 갱신하지 못한 채 1초가 지나면 기준을 버린다.
+  TF/로봇 형상 실패 시에도 이 만료는 동작한다. 같은 캐시 반복은 기준 수명을 연장하지 않는다.
+
+설정/launch 인자는 `target_jump_threshold_m=0.10`, `target_jump_wait_s=0.8`,
+`target_forget_after_s=1.0`, `target_tf_gap_grace_s=0.2`다. 마지막 값을 0으로 설정하면
+TF 누락 즉시 확인을 초기화하는 기존 동작이다. 기존 3D 반경, 빈 공간 증명, 별도 CameraInfo 및
+현재 깊이 표면 지지 검사는 제거했다. 원래 소스/깊이/TF 유효성 검사는 유지한다.
+
+`target_status`: target_acquired / target_distance_accepted / target_jump_pending /
+target_far_confirmed / target_motion_confirmed / target_confirmation_insufficient / target_unavailable.
+진단에 기준 거리, 보류 후보 거리, 보류 경과 시간, 새 결과 확인 횟수를 기록한다.
+TF 진단은 `target_tf_gap_grace_s`, `target_tf_gap_elapsed_s`, `target_tf_gap_status`
+(none / preserved / waiting_new_observation / recovered / expired / candidate_changed / reset_non_tf)다.
+연속 이동 조기 통과는 아래 조건을 모두 만족할 때 `target_motion_confirmed`로 현재 관측을
+반영한다. 값을 예측해 출력하거나 근접센서로 후보를 선택하지 않는다.
+
+- 마지막 정상 관측을 포함해 **같은 dynamic 또는 human 소스**의 새 관측 3개가 필요하다.
+  static은 조회가 새로워도 표면 관측이 새롭다는 보장이 없어 조기 통과 근거로 사용하지 않는다.
+- 관측 시각과 노드 수신 처리 간격 모두 0.4초 이내, 전체 관측 시간은 0.1초 이상이다.
+  현재 점군 헤더 시각은 계산 시각에서 0.25초 이내여야 한다(미래 허용 0.05초).
+- 각 구간에서 10mm 이상 계속 멀어지고 거리 변화 속도가 각각 1.5m/s 이하다.
+- 첫 구간 속도로 다음 관측을 예상했을 때 실제 거리와의 차이가 50mm 이하다.
+- 큰 불연속, 소스 변경, 일반 후보 누락은 그 보류 구간의 조기 통과를 금지한다.
+  처음 큰 점프를 이후 작은 변화로 덮어 조기 통과시키지 않는다. 짧은 TF 누락은 기존 0.2초
+  조건 안에서만 보존한다. 같은 캐시는 관측 횟수에 포함하지 않는다.
+- 조건이 부족하면 기존 100mm·0.8초 확인을 계속한다. static으로 바뀌어도 비슷한 거리면
+  기존 즉시 반영 규칙은 유지되며, 소스가 dynamic이라는 이유만으로 통과하지 않는다.
+
+추가 설정은 `target_motion_enabled=true`, `target_motion_max_gap_s=0.4`,
+`target_motion_max_speed_mps=1.5`, `target_motion_tolerance_m=0.05`다. 조기 통과만 끄려면
+`target_motion_enabled:=false`를 사용한다. TF 허용을 포함한 나머지 검사는 유지된다.
+진단에 `target_motion_status`, `target_motion_samples`, `target_motion_speed_mps`,
+`target_motion_residual_m`과 위 설정값을 기록한다. 기준 관측도 3개 중 하나로 센다.
+
+입력 지연 진단으로 소스별 `_latest_input_stamp_s`, `_latest_input_age_s`,
+`_selected_history_lag_s`를 추가했다. 최신 수신 입력 자체가 오래된 것인지, 새 입력이 있어도
+TF 때문에 과거 프레임을 고른 것인지 구분한다. dynamic 점군 헤더는 Nvblox 발행 시각이므로
+이 값만으로 카메라 촬영부터 ESS 추론까지의 전체 지연을 측정할 수는 없다.
+
+이 조건은 새 데이터가 충분할 때 대기를 줄이기 위한 초기 설정이다. 연속적인 잘못된 표면이
+조건을 만족할 가능성은 남아 있으며, 입력이 약 1초씩 끊기는 상황에서는 조기 통과하지 않는다.
+시작부터 잘못된 후보이거나 오선택이 계속되면 걸러낼 수 없으며, 실제로 멀어진 물체는
+최대 0.8초(다음 계산 틱까지의 지연 추가) 뒤 반영된다. 갑자기 가까워지는 오선택은 이 검사의 대상이 아니다.
+
+수동 초기화는 네 센서의 거리 검사와 Huber 연결 상태만 초기화한다.
+
+```bash
+ros2 service call /proximity_voxel_distance_node/reset_target_tracking std_srvs/srv/Trigger '{}'
+```
+
+## 측정 불가와 비교 불가
+
+- 비전 거리 NaN: 먼 후보 확인 중/확인 부족, Huber 지역 점 3개 미만/수렴 실패,
+  5복셀 미만 연결군, 영역/전방/로봇 제외 후 후보 없음, 소스·TF·로봇 형상 유효성 실패.
+- 비전 거리는 있어도 오차 비교 불가: 근접센서 누락·오래됨·범위 오류, 시각 차이 초과,
+  이미 비교한 동일 점군 프레임. 검은 근접센서 그래프는 기록값을 계속 표시한다.
 
 ## 근접센서 거리와 비교
 
@@ -356,7 +436,7 @@ L/F/U 거리 계산과 토픽 발행은 계속된다. 다른 센서 표시가 �
 ```bash
 ros2 launch rmp_camera proximity_voxel_distance.launch.py \
   range_source:=proximity cloud_distance_method:=huber \
-  huber_local_radius_m:=0.05 huber_delta_m:=0.01 huber_min_points:=5 \
+  huber_local_radius_m:=0.05 huber_delta_m:=0.01 huber_min_points:=3 \
   huber_track_region:=true \
   distance_rate_hz:=10.0 static_query_rate_hz:=2.0 \
   min_component_voxels:=5 run_robot_tf:=true run_rviz:=true
@@ -462,3 +542,27 @@ base_link와 RGB 카메라 프레임 사이의 TF가 없으면 Camera 디스플�
 통합 복셀은 구독자가 있을 때만 PointCloud2로 직렬화하여 발행한다.
 
 장비 실행 검증은 사용자가 수행한다. 구현 단계에서는 빌드와 장비 없는 확인만 한다.
+
+## 링크별 시각 정렬 및 각도 기반 거리 퓨전
+
+기존 거리 런치를 실행하면 `/rmp_camera/proximity_voxel_distance/sensor{1..4}/fusion`
+(`rmp_camera/msg/LinkDistance`, 순서 L/F/R/U)에서 각 링크의 거리(m)를 받는다.
+`header.stamp`는 결과를 계산한 대상 프레임 시각이다. 기본 10Hz에서 두 틱(약 0.2초)
+기다린 뒤 링크마다 프레임당 메시지 하나를 발행한다. 타이머가 밀리면 실제 지연도 늘어난다.
+
+- `vision_method=observed`는 대상 틱의 ±30ms 안에 있는 채택된 비전값이다.
+  동적/사람은 점군 헤더 시각, 정적은 해당 ESDF 캐시로 거리를 계산한 틱 시각이다.
+  후자는 표면 촬영 시각을 의미하지 않는다.
+- 직접 관측이 없으면 같은 소스이고 양끝 시각 차이가 0.32초 이하이며, base_link에서
+  끝점 이동과 센서 기준 거리 변화가 각각 10cm 이하인 두 관측으로 거리와 각도를 시간에 따라
+  선형 보간한다. `vision_before/after`로 양끝 시각을 확인한다. 이는 동일 대상의 근사 판정이다.
+- 근접값은 직접 관측 시각(보간이면 대상 틱 시각)에 가장 가까운 Range를 사용한다.
+  이 시각 및 대상 틱과의 차이가 모두 30ms 이내여야 하며 기존 Range 유효성 검사도 적용한다.
+- `fused_distance_m`은 링크별 출력이다. `status=fused`일 때 근접 가중치는 1,
+  비전 가중치는 `0.25 * 2^((bearing_deg / fusion_angle_scale_deg)^2)`이다.
+  기본 각도 척도는 실험값 15도이며, 정규화한 비전 비중은 `vision_fraction`에 표시한다.
+  `fusion_proximity_half_fov_deg` 너머는 비전 단독값이다. 기본 90도는 전방 탐색 한계이며
+  실측 시야각은 아니다. 유효한 쌍/비전 보간 근거가 없으면 상태와 NaN을 발행한다.
+  추적 링크와 대응하는 물체를 두 센서가 관측한다는 전제에서 사용하는 실험 출력이다.
+- [실험 기록 런치](proximity_distance_analysis.md)는 선택한 센서의 퓨전 메시지를 TXT에
+  저장하고 PNG의 거리 그래프에 퓨전선을 추가한다.

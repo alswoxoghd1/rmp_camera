@@ -10,6 +10,10 @@ from pathlib import Path
 import numpy as np
 
 
+FUSION_HEADER = "# FUSION_COLUMNS"
+FUSION_ROW = "# FUSION"
+
+
 def number(value):
     try:
         return float(value)
@@ -115,6 +119,12 @@ class DistanceAnalysisRecorder:
         "huber_track_max_gap_s",
         "vision_step_m", "sensor_step_m", "error_step_m", "details_json",
     )
+    FUSION_COLUMNS = (
+        "received_elapsed_s", "frame_stamp_ns", "sensor_id", "sensor_frame", "fusion_status",
+        "vision_method", "vision_source", "fused_distance_m", "vision_distance_m",
+        "proximity_distance_m", "bearing_deg", "vision_fraction",
+        "vision_before_ns", "vision_after_ns", "proximity_stamp_ns",
+    )
 
     def __init__(self, path, metadata):
         self.path = Path(path).expanduser().resolve()
@@ -124,16 +134,19 @@ class DistanceAnalysisRecorder:
         self.metadata = dict(metadata)
         self.metadata["started_wall_time"] = datetime.now().astimezone().isoformat()
         self.sensors = {}
+        self.fusion_counts = {}
         self.skipped_reused_cloud_rows = Counter()
         self.closed = False
-        self.file.write("# Proximity distance analysis v4 — UTF-8 tab-separated data\n")
+        self.file.write("# Proximity distance analysis v5 — UTF-8 tab-separated data\n")
         self.file.write("# 거리 단위=m, 오차=비전 거리-선택된 근접센서 거리\n")
         self.file.write("# 각 행은 하나의 /status 계산 결과. 사람/동적 점군의 중복 비교는 기록하지 않습니다.\n")
         self.file.write("# 정적 ESDF의 기존 최신 센서값 비교와 캐시 반복 기록은 유지합니다.\n")
         self.file.write("# Huber/원래 점 최소/기존 복셀 평균점은 선택된 동일 소스·프레임·센서값으로 비교합니다.\n")
         self.file.write("# 통계는 comparison_status=valid이고 세 거리값이 유한한 행만 사용합니다.\n")
         self.file.write("# source_stamp_s는 정적 ESDF 관측 시각을 뜻하지 않으며 static은 비워둡니다.\n")
+        self.file.write("# FUSION 행은 별도 퓨전 메시지이며 frame_stamp_ns는 대상 프레임 시각입니다.\n")
         self.file.write("# metadata=" + json.dumps(self.metadata, ensure_ascii=False, allow_nan=False) + "\n")
+        self.writer.writerow((FUSION_HEADER, *self.FUSION_COLUMNS))
         self.writer.writerow(self.COLUMNS)
         self.file.flush()
 
@@ -164,11 +177,24 @@ class DistanceAnalysisRecorder:
         self.writer.writerow([row[column] for column in self.COLUMNS])
         self.file.flush()
 
+    def record_fusion(self, sensor_id, frame_stamp_ns, values, received_elapsed_s):
+        if self.closed:
+            return
+        row = dict(values, sensor_id=sensor_id, frame_stamp_ns=frame_stamp_ns,
+                   received_elapsed_s=received_elapsed_s)
+        self.writer.writerow((FUSION_ROW, *(row.get(column, "") for column in self.FUSION_COLUMNS)))
+        self.file.flush()
+        counts = self.fusion_counts.setdefault(sensor_id, Counter())
+        counts["total_rows"] += 1
+        counts["finite_distance_rows"] += math.isfinite(number(values.get("fused_distance_m")))
+        counts["interpolated_vision_rows"] += values.get("vision_method") == "interpolated"
+
     def summary(self):
         return {"metadata": self.metadata,
                 "skipped_reused_cloud_rows": {str(key): count for key, count
                                               in sorted(self.skipped_reused_cloud_rows.items())},
-                "sensors": {str(key): value.summary() for key, value in sorted(self.sensors.items())}}
+                "sensors": {str(key): value.summary() for key, value in sorted(self.sensors.items())},
+                "fusion": {str(key): dict(counts) for key, counts in sorted(self.fusion_counts.items())}}
 
     def finish(self):
         if self.closed:
@@ -179,7 +205,12 @@ class DistanceAnalysisRecorder:
         for sensor_id, count in sorted(self.skipped_reused_cloud_rows.items()):
             self.file.write(f"# 센서 {sensor_id}: 사람/동적 중복 비교 {count}행 제외\n")
         if not self.sensors:
-            self.file.write("# 수신한 센서 결과 없음. 거리 노드와 status_topic을 확인하세요.\n")
+            self.file.write("# 수신한 센서 결과 없음 (/status). 거리 노드와 status_topic을 확인하세요.\n")
+        for sensor_id, counts in sorted(self.fusion_counts.items()):
+            self.file.write(
+                f"# 센서 {sensor_id} 퓨전: 전체 {counts['total_rows']}행, "
+                f"유한 거리 {counts['finite_distance_rows']}행, "
+                f"비전 보간 {counts['interpolated_vision_rows']}행\n")
         for sensor_id, stats in sorted(self.sensors.items()):
             result = stats.summary()
             count = result["valid_samples"]

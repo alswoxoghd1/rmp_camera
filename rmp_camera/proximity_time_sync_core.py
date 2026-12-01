@@ -12,6 +12,10 @@ class StampedRangeBuffer:
         self.stamps = []
         self.entries = []
 
+    def clear(self):
+        self.stamps.clear()
+        self.entries.clear()
+
     def add(self, stamp_ns, entry):
         if stamp_ns <= 0:
             return

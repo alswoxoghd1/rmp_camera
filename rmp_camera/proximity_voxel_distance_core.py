@@ -320,7 +320,7 @@ class HuberObservationResult:
 def huber_observation(sensor, forward, indices, source_masks, component_labels,
                       points, point_cell_rows, voxel_size, origin, max_distance,
                       workspace_min, workspace_max, local_radius=.05, huber_delta=.01,
-                      min_points=5, reference_point=None, max_reference_distance=.08):
+                      min_points=3, reference_point=None, max_reference_distance=.08):
     """Estimate a nearest local surface distance from original observed points.
 
     point_cell_rows maps each input point to a row of the *retained* indices,

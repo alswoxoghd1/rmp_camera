@@ -46,6 +46,7 @@ setup(
             "proximity_integrated_esdf_node = rmp_camera.proximity_integrated_esdf_node:main",
             "proximity_voxel_distance_node = rmp_camera.proximity_voxel_distance_node:main",
             "proximity_distance_analysis_node = rmp_camera.proximity_distance_analysis_node:main",
+            "analyze_ess_nvblox_bag = rmp_camera.ess_nvblox_bag_analysis:main",
             "esdf_obstacle_sphere_node = rmp_camera.esdf_obstacle_sphere_node:main",
             "esdf_medial_sphere_node = rmp_camera.esdf_medial_sphere_node:main",
             "dynamic_obstacle_sphere_node = rmp_camera.dynamic_obstacle_sphere_node:main",

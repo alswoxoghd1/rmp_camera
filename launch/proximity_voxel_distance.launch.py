@@ -37,10 +37,22 @@ def _distance_node(context):
             LaunchConfiguration("huber_track_region"), value_type=bool),
         "huber_switch_frames": ParameterValue(
             LaunchConfiguration("huber_switch_frames"), value_type=int)}]
+    fusion_delay_ticks = LaunchConfiguration("fusion_delay_ticks").perform(context)
+    if fusion_delay_ticks:
+        parameters.append({"fusion_delay_ticks": int(fusion_delay_ticks)})
     source = LaunchConfiguration("range_source").perform(context)
     depth_topic = LaunchConfiguration("depth_topic").perform(context).strip()
     if depth_topic:
         parameters.append({"depth_topic": depth_topic})
+    parameters.append({'target_tracking_enabled': ParameterValue(
+        LaunchConfiguration('target_tracking_enabled'), value_type=bool)})
+    parameters.append({'target_motion_enabled': ParameterValue(
+        LaunchConfiguration('target_motion_enabled'), value_type=bool)})
+    parameters.append({key: ParameterValue(LaunchConfiguration(key), value_type=float)
+                       for key in ('target_jump_threshold_m', 'target_jump_wait_s',
+                                   'target_forget_after_s', 'target_tf_gap_grace_s',
+                                   'target_motion_max_gap_s', 'target_motion_max_speed_mps',
+                                   'target_motion_tolerance_m')})
     if source != "config":
         parameters.append({"range_topics": [f"/{source}_distance{i}" for i in range(1, 5)]})
     return [Node(package="rmp_camera", executable="proximity_voxel_distance_node",
@@ -57,7 +69,19 @@ def generate_launch_description():
                              description="config: YAML range_topics; proximity/tof: distance1..4 topics"),
         DeclareLaunchArgument("depth_topic", default_value="",
                              description="Optional current-depth freshness topic; empty uses YAML"),
+        DeclareLaunchArgument('target_tracking_enabled', default_value='true'),
+        DeclareLaunchArgument('target_jump_threshold_m', default_value='0.10'),
+        DeclareLaunchArgument('target_jump_wait_s', default_value='0.8'),
+        DeclareLaunchArgument('target_forget_after_s', default_value='1.0'),
+        DeclareLaunchArgument('target_motion_enabled', default_value='true'),
+        DeclareLaunchArgument('target_motion_max_gap_s', default_value='0.4'),
+        DeclareLaunchArgument('target_motion_max_speed_mps', default_value='1.5'),
+        DeclareLaunchArgument('target_motion_tolerance_m', default_value='0.05'),
+        DeclareLaunchArgument('target_tf_gap_grace_s', default_value='0.2',
+                             description='Preserve pending confirmations across short TF-only outages; 0 disables'),
         DeclareLaunchArgument("distance_rate_hz", default_value="10.0"),
+        DeclareLaunchArgument("fusion_delay_ticks", default_value="",
+                             description="Override the fusion lookahead in distance ticks"),
         DeclareLaunchArgument("static_query_rate_hz", default_value="2.0"),
         DeclareLaunchArgument("max_dynamic_cloud_age_s", default_value="0.8",
                              description="Dynamic cloud age limit; human retains its configured limit"),
@@ -69,7 +93,7 @@ def generate_launch_description():
                              description="Local Huber on original points, or earlier nearest centroid"),
         DeclareLaunchArgument("huber_local_radius_m", default_value="0.05"),
         DeclareLaunchArgument("huber_delta_m", default_value="0.01"),
-        DeclareLaunchArgument("huber_min_points", default_value="5"),
+        DeclareLaunchArgument("huber_min_points", default_value="3"),
         DeclareLaunchArgument("huber_track_region", default_value="true"),
         DeclareLaunchArgument("huber_region_match_distance_m", default_value="0.08"),
         DeclareLaunchArgument("huber_switch_margin_m", default_value="0.0",

@@ -286,6 +286,13 @@ def _launch_setup(context):
     if depth_backend not in ("realsense", "ess"):
         raise ValueError("depth_backend must be realsense or ess")
     ess_enabled = depth_backend == "ess"
+    depth_rate_override = LaunchConfiguration("nvblox_integrate_depth_rate_hz").perform(context)
+    nvblox_depth_parameters = {}
+    if depth_rate_override:
+        depth_rate_hz = float(depth_rate_override)
+        if not math.isfinite(depth_rate_hz) or depth_rate_hz <= 0.0:
+            raise ValueError("nvblox_integrate_depth_rate_hz must be finite and positive")
+        nvblox_depth_parameters["integrate_depth_rate_hz"] = depth_rate_hz
     depth_camera_info_topic = "/camera0/camera/depth/camera_info"
     if ess_enabled:
         depth_image_topic = "/rmp_camera/ess/depth/image_rect_raw"
@@ -452,6 +459,7 @@ def _launch_setup(context):
                 f"bag_rate:={bag_rate}",
                 "repeat_bag:=false",
                 f"depth_image_topic:={depth_image_topic}",
+                f"nvblox_integrate_depth_rate_hz:={depth_rate_override}",
                 f"run_depth_edge_filter:={_bool_arg(run_depth_edge_filter)}",
                 f"human_low_latency:={_bool_arg(human_low_latency)}",
                 f"async_sphere_refinement:={_bool_arg(async_refinement)}",
@@ -641,9 +649,11 @@ def _launch_setup(context):
         if ess_enabled:
             if camera_serial != "117322070340":
                 raise RuntimeError("ESS baseline and geometry are calibrated for D435i 117322070340")
+            ess_camera_fps = LaunchConfiguration("ess_camera_fps").perform(context)
+            ess_camera_profile = f"848x480x{ess_camera_fps}"
             camera_parameters.append({
-                "depth_module.depth_profile": "848x480x30",
-                "depth_module.infra_profile": "848x480x30",
+                "depth_module.depth_profile": ess_camera_profile,
+                "depth_module.infra_profile": ess_camera_profile,
                 "enable_infra1": True, "enable_infra2": True, "enable_sync": True,
                 "depth_module.emitter_on_off": False, "depth_module.emitter_enabled": 0,
             })
@@ -833,7 +843,7 @@ def _launch_setup(context):
                     ("camera_0/color/camera_info", "/camera0/camera/color/camera_info")],
                 # Last file wins: base -> RealSense -> dynamics -> experiment.
                 parameters=[base_config, realsense_config, dynamics_config,
-                            experiment_config, effective])]),
+                            experiment_config, effective, nvblox_depth_parameters])]),
     )
     if run_static:
         actions.append(Node(
@@ -1044,6 +1054,11 @@ def generate_launch_description():
             "/home/son_rb/rb_ws/.ess_runtime/models/dnn_stereo_disparity_v4.1.0_onnx/ess.engine"),
         DeclareLaunchArgument("ess_threshold", default_value="0.4"),
         DeclareLaunchArgument("ess_max_rate_hz", default_value="15.0"),
+        DeclareLaunchArgument("ess_camera_fps", default_value="30",
+            choices=["6", "15", "30", "60", "90"],
+            description="D435i depth and infrared frame rate at 848x480 for ESS"),
+        DeclareLaunchArgument("nvblox_integrate_depth_rate_hz", default_value="",
+            description="Optional maximum depth integration rate overriding the experiment YAML"),
         DeclareLaunchArgument(
             "_bag_cycle", default_value="false",
             description="Internal flag for one resettable rosbag playback pass"),

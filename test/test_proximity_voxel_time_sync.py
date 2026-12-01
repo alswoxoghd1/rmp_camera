@@ -17,6 +17,7 @@ from visualization_msgs.msg import MarkerArray
 from rmp_camera.proximity_time_sync_core import CloudComparisonGate, StampedRangeBuffer
 from rmp_camera.proximity_voxel_distance_core import observation_rows, voxel_observations
 from rmp_camera.proximity_voxel_distance_node import ProximityVoxelDistanceNode as Node
+from rmp_camera.proximity_target_tracking import DistanceJumpGuard, TargetCandidate
 
 
 def stamped(ns):
@@ -35,6 +36,7 @@ class Capture:
 
 
 class Offline(SimpleNamespace):
+    _select_target = Node._select_target
     _cloud_age_limit = Node._cloud_age_limit
     _cloud = Node._cloud
     _cloud_sensor_poses = Node._cloud_sensor_poses
@@ -266,3 +268,153 @@ def test_four_sensor_publish_uses_historical_pose_and_suppresses_duplicate_scala
     assert values["comparison_sample_is_new"] == "True"
     assert values["representative_method"] == "voxel_center"
     assert math.isnan(float(values["raw_min_distance_m"]))
+
+
+def target_publish_harness():
+    n = harness()
+    n.__dict__.update(voxel_size_m=.05, origin=np.zeros(3), min_component_voxels=5,
+        max_search_distance_m=1.5, max_source_sensor_delta_s=.35,
+        workspace_min=np.full(3, -1.), workspace_max=np.full(3, 2.),
+        use_point_representatives=True, offsets=np.zeros((4, 3)), sequence=1,
+        cloud_distance_method='huber', huber_local_radius_m=.05, huber_delta_m=.01, huber_min_points=3,
+        huber_track_region=True, huber_region_match_distance_m=.08, huber_track_max_gap_s=.5,
+        huber_switch_margin_m=0., huber_switch_frames=1, huber_trackers={},
+        workspace_bounds_source='config', workspace_bounds_topic='', workspace_bounds_stamp=1.,
+        robot_radius_shrink_m=0., robot_filter_margin_m=0., forward_local=np.array([1, 0, 0]),
+        distance_rate_hz=10., publish_merged_voxels=False, last_log=time.monotonic(),
+        target_tracking_enabled=True, target_trackers=[DistanceJumpGuard() for _ in range(4)])
+    for key in ('distance_pub', 'range_distance_pub', 'error_pub', 'status_pub', 'marker_pub', 'sensor_tf_marker_pub'):
+        setattr(n, key, Capture())
+    for key in ('scalar_pubs', 'range_scalar_pubs', 'error_scalar_pubs', 'raw_min_scalar_pubs', 'raw_min_error_scalar_pubs'):
+        setattr(n, key, [Capture() for _ in range(4)])
+    points = np.array([[.501, .011, .011], [.502, .011, .011], [.503, .011, .011]] +
+                      [[.551+.05*i, .011, .011] for i in range(5)])
+    cells, means, counts = voxel_observations(points, .05, np.zeros(3))
+    n.clouds['dynamic'].update(indices=cells, representatives=means, point_counts=counts,
+        points=points, point_rows=observation_rows(np.floor(points/.05).astype(int), cells))
+    sensors = [dict(frame=f'tof{i}', position=np.zeros(3), forward=np.array([1, 0, 0]),
+                    stamp=100.2, status='ready') for i in range(4)]
+    poses = [dict(s, stamp=100.) for s in sensors]
+    header = Header(stamp=stamped(100_200_000_000), frame_id='base_link')
+    return n, cells, sensors, poses, header
+
+
+def test_published_distance_does_not_fall_back_to_far_body_and_can_change_source_on_hand():
+    n, cells, sensors, poses, header = target_publish_harness()
+    n._publish(header, sensors, cells, np.full(len(cells), 2, dtype=np.uint8),
+               {'dynamic':{'status':'ready', 'stamp_s':100.}}, True, 0, 0., {'dynamic':poses})
+    assert all(.49 < d < .54 for d in n.distance_pub.messages[-1].data)
+    n.static = {'lo':np.full(3, -1.), 'hi':np.full(3, 2.), 'stamp':100.3}
+    body = np.array([[20+i, 0, 0] for i in range(5)])
+    header.stamp = stamped(100_300_000_000)
+    n._publish(header, sensors, body, np.ones(len(body), dtype=np.uint8),
+               {'static':{'status':'ready'}}, True, 0, 0., {})
+    assert all(math.isnan(d) for d in n.distance_pub.messages[-1].data)
+    values = {v.key:v.value for v in n.status_pub.messages[-1].status[0].values}
+    assert values['target_status'] == 'target_jump_pending'
+    assert values['comparison_status'] == 'vision_distance_unavailable'
+    assert n.target_trackers[0].reference < .54
+    hand = np.array([[10+i, 0, 0] for i in range(5)])
+    n.static['stamp'] = 100.4
+    header.stamp = stamped(100_400_000_000)
+    n._publish(header, sensors, hand, np.ones(len(hand), dtype=np.uint8),
+               {'static':{'status':'ready'}}, True, 0, 0., {})
+    assert all(.5 < d < .6 for d in n.distance_pub.messages[-1].data)
+    values = {v.key:v.value for v in n.status_pub.messages[-1].status[0].values}
+    assert values['selected_source'] == 'static'
+    assert values['target_status'] == 'target_distance_accepted'
+
+    # Repeated cache is not new evidence; a new static query confirms a real move.
+    for stamp, query_stamp in [(100.5, 100.5), (100.6, 100.6), (100.8, 100.8), (101.3, 101.)]:
+        if stamp == 100.8:
+            header.stamp = stamped(100_700_000_000)
+            unavailable = [dict(s, position=None, status='missing_sensor_tf: stale_sensor_tf') for s in sensors]
+            n._publish(header, unavailable, body, np.ones(len(body), dtype=np.uint8),
+                       {'static':{'status':'ready'}}, True, 0, 0., {})
+            assert all(math.isnan(d) for d in n.distance_pub.messages[-1].data)
+            values = {v.key:v.value for v in n.status_pub.messages[-1].status[0].values}
+            assert values['target_tf_gap_status'] == 'preserved'
+            assert values['target_confirmations'] == '2'
+        n.static['stamp'] = query_stamp
+        header.stamp = stamped(round(stamp*1e9))
+        n._publish(header, sensors, body, np.ones(len(body), dtype=np.uint8),
+                   {'static':{'status':'ready'}}, True, 0, 0., {})
+        if stamp < 101.3:
+            assert all(math.isnan(d) for d in n.distance_pub.messages[-1].data)
+            if stamp == 100.8:
+                values = {v.key:v.value for v in n.status_pub.messages[-1].status[0].values}
+                assert values['target_tf_gap_status'] == 'recovered'
+                assert values['target_confirmations'] == '3'
+        else:
+            assert all(1. < d < 1.1 for d in n.distance_pub.messages[-1].data)
+            values = {v.key:v.value for v in n.status_pub.messages[-1].status[0].values}
+            assert values['target_status'] == 'target_far_confirmed'
+    # Missing TF still ages guard state and cannot leave the old anchor locked.
+    header.stamp = stamped(102_500_000_000)
+    unavailable = [dict(s, position=None, status='missing_sensor_tf') for s in sensors]
+    n._publish(header, unavailable, body, np.ones(len(body), dtype=np.uint8),
+               {'static':{'status':'ready'}}, True, 0, 0., {})
+    assert all(math.isnan(d) for d in n.distance_pub.messages[-1].data)
+    assert all(t.reference is None for t in n.target_trackers)
+
+
+@pytest.mark.parametrize('failure,confirm_source,expected', [
+    ('historical_tf', 'dynamic', 'preserved'),
+    ('historical_tf', 'static', 'none'),
+    ('cloud_stale', 'dynamic', 'none'),
+    ('robot_geometry', 'dynamic', 'none'),
+    ('component_size', 'dynamic', 'none'),
+    ('huber_points', 'dynamic', 'none'),
+])
+def test_only_tf_failure_of_confirming_source_can_pause_evidence(failure, confirm_source, expected):
+    n, cells, sensors, poses, header = target_publish_harness()
+    for tracker in n.target_trackers:
+        tracker.select(TargetCandidate('dynamic', SimpleNamespace(distance_m=.2), 100.), 100.)
+        for stamp in [100.1, 100.15]:
+            tracker.select(TargetCandidate(confirm_source, SimpleNamespace(distance_m=.5), stamp), stamp)
+    reports = {'dynamic':{'status':'ready', 'stamp_s':100.}}
+    robot_ok = True
+    if failure == 'historical_tf':
+        poses = [dict(p, position=None, status='missing_sensor_tf: extrapolation') for p in poses]
+    elif failure == 'cloud_stale':
+        reports['dynamic']['status'] = 'stale_cloud'
+    elif failure == 'robot_geometry':
+        robot_ok = False
+    elif failure == 'component_size':
+        n.min_component_voxels = 100
+    elif failure == 'huber_points':
+        n.huber_min_points = 100
+    n._publish(header, sensors, cells, np.full(len(cells), 2, dtype=np.uint8),
+               reports, robot_ok, 0, 0., {'dynamic':poses})
+    assert all(math.isnan(d) for d in n.distance_pub.messages[-1].data)
+    values = {v.key:v.value for v in n.status_pub.messages[-1].status[0].values}
+    assert values['target_tf_gap_status'] == expected
+    assert values['target_confirmations'] == ('2' if expected == 'preserved' else '0')
+
+
+def test_published_continuous_motion_uses_current_observed_point_before_wait_deadline():
+    n, _, sensors, _, header = target_publish_harness()
+    for offset, stamp in [(0., 100.), (.12, 100.1), (.24, 100.2)]:
+        points = np.array([[.201+offset, .011, .011], [.202+offset, .011, .011],
+                           [.203+offset, .011, .011]] +
+                          [[.251+offset+.05*i, .011, .011] for i in range(5)])
+        cells, means, counts = voxel_observations(points, .05, np.zeros(3))
+        n.clouds['dynamic'].update(indices=cells, representatives=means, point_counts=counts,
+            points=points, point_rows=observation_rows(np.floor(points/.05).astype(int), cells))
+        n.clouds['dynamic']['message'].header.stamp = stamped(round(stamp*1e9))
+        n.cloud_histories = {'dynamic':[n.clouds['dynamic']]}
+        poses = [dict(s, stamp=stamp) for s in sensors]
+        header.stamp = stamped(round(stamp*1e9))
+        n._publish(header, sensors, cells, np.full(len(cells), 2, dtype=np.uint8),
+                   {'dynamic':{'status':'ready', 'stamp_s':stamp}}, True, 0, 0., {'dynamic':poses})
+        values = {v.key:v.value for v in n.status_pub.messages[-1].status[0].values}
+        if stamp == 100.1:
+            assert all(math.isnan(d) for d in n.distance_pub.messages[-1].data)
+        elif stamp == 100.2:
+            assert all(.44 < d < .45 for d in n.distance_pub.messages[-1].data)
+            assert values['target_status'] == 'target_motion_confirmed'
+            assert values['target_motion_samples'] == '3'
+            assert float(values['dynamic_latest_input_age_s']) == 0.
+            assert float(values['dynamic_selected_history_lag_s']) == 0.
+            endpoint = np.asarray(__import__('ast').literal_eval(values['distance_endpoint_m']))
+            assert any(np.array_equal(endpoint, p) for p in points)
