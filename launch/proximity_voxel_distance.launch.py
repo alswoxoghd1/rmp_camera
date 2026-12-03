@@ -37,6 +37,12 @@ def _distance_node(context):
             LaunchConfiguration("huber_track_region"), value_type=bool),
         "huber_switch_frames": ParameterValue(
             LaunchConfiguration("huber_switch_frames"), value_type=int)}]
+    search_half_fov_deg = LaunchConfiguration("search_half_fov_deg").perform(context).strip()
+    if search_half_fov_deg:
+        parameters.append({"search_half_fov_deg": float(search_half_fov_deg)})
+    fusion_mode = LaunchConfiguration("fusion_mode").perform(context).strip()
+    if fusion_mode:
+        parameters.append({"fusion_mode": fusion_mode})
     fusion_delay_ticks = LaunchConfiguration("fusion_delay_ticks").perform(context)
     if fusion_delay_ticks:
         parameters.append({"fusion_delay_ticks": int(fusion_delay_ticks)})
@@ -79,7 +85,12 @@ def generate_launch_description():
         DeclareLaunchArgument('target_motion_tolerance_m', default_value='0.05'),
         DeclareLaunchArgument('target_tf_gap_grace_s', default_value='0.2',
                              description='Preserve pending confirmations across short TF-only outages; 0 disables'),
-        DeclareLaunchArgument("distance_rate_hz", default_value="10.0"),
+        DeclareLaunchArgument("distance_rate_hz", default_value="20.0"),
+        DeclareLaunchArgument("search_half_fov_deg", default_value="",
+                             description="Override the forward vision search cone half-angle in degrees (0, 90]"),
+        DeclareLaunchArgument("fusion_mode", default_value="",
+                             choices=["", "causal", "delayed"],
+                             description="Override the sensor fusion mode (causal or delayed)"),
         DeclareLaunchArgument("fusion_delay_ticks", default_value="",
                              description="Override the fusion lookahead in distance ticks"),
         DeclareLaunchArgument("static_query_rate_hz", default_value="2.0"),

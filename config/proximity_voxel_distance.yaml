@@ -11,8 +11,9 @@ proximity_voxel_distance_node:
     max_cloud_range_stamp_delta_s: 0.03 # Nearest range stamp vs selected dynamic/human cloud stamp.
     cloud_history_max_frames: 32 # Wait for historical TF using recent fresh frames, never latest-TF fallback.
     # Each tof6_1_* frame's local +X is the outward normal in the current URDF.
-    # TF rotates it into base_link; search the forward half-space, no FOV cone.
+    # TF rotates it into base_link; search_half_fov_deg restricts vision search to this cone (90 = full half-space).
     sensor_forward_axis: [1.0, 0.0, 0.0]
+    search_half_fov_deg: 60.0 # +/-60 deg cone covers 90-deg spaced link sensors without 80-90 deg edge spikes.
     # Local XYZ per L,F,R,U. L/R origins are 12 cm apart in the URDF.
     # Symmetric inward 5 mm offsets match the measured 11 cm L/R separation.
     # This is a symmetric assumption, not individual 3D surface calibration.
@@ -32,12 +33,20 @@ proximity_voxel_distance_node:
     huber_switch_frames: 1 # Deprecated/ignored; no frame-confirmation delay.
     huber_track_max_gap_s: 0.5 # Reacquire from the nearest usable region after a longer cloud gap.
     grid_origin_m: [0.0, 0.0, 0.0]
-    distance_rate_hz: 10.0 # All four sensors each tick; not a shared 10 Hz query budget.
-    fusion_delay_ticks: 2 # Output timestamp is two distance ticks behind.
+    distance_rate_hz: 20.0 # P0/P2: 20 Hz causal loop matches ESS rate; proximity held/fused at full rate.
+    fusion_mode: causal # causal: zero-delay multi-rate causal fusion + KF; delayed: legacy lookahead.
+    fusion_delay_ticks: 2 # Legacy delayed-mode lookahead when fusion_mode == "delayed".
     fusion_max_span_s: 0.32 # Maximum total interval between interpolation anchors.
     fusion_max_step_m: 0.10 # Maximum endpoint displacement and range change across a gap.
     fusion_proximity_half_fov_deg: 90.0 # Narrow after measuring the actual link acceptance angle.
     fusion_angle_scale_deg: 15.0 # Experimental angular scale, not a measured sensor FOV.
+    fusion_proximity_saturation_m: 0.95 # ToF 1.0 m saturation guard; >= 0.95 m falls back to vision_only.
+    fusion_mismatch_gate_m: 0.15 # Vision-vs-proximity discrepancy beyond 0.15 m invokes safety override.
+    fusion_max_vision_age_s: 0.45 # Hold recent vision observation briefly across transient ESS frame gaps.
+    fusion_static_vision_weight_scale: 0.5 # Downweight static-cache vision against fresh dynamic/ToF.
+    fusion_process_noise_var_per_s: 0.25 # 1D KF random-walk process noise (m^2/s).
+    fusion_kalman_smoothing: true # Smooth causal fused distance with asymmetric fast downward reset.
+    rviz_marker_clear_grace_s: 0.20 # Suppress transient single-tick RViz marker clears (<200 ms).
     static_query_rate_hz: 2.0
     max_search_distance_m: 1.5
     # Face-connected components in the deduplicated eligible union; keep all

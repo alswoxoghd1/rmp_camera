@@ -1,13 +1,42 @@
 """Read-only voxel filtering and distances to centers or observed points."""
 
 from dataclasses import dataclass
-from math import prod
+from math import cos, isfinite, prod, radians
 
 import numpy as np
 from scipy import ndimage
 
 
 SOURCE_BITS = {"static": 1, "dynamic": 2, "human": 4}
+_PACK_BIAS = 1 << 20
+_PACK_LIMIT = 1_000_000
+_PACK_MASK = (1 << 21) - 1
+
+
+def _unique_sorted_cells(cells, *, return_inverse=False, return_counts=False):
+    """Deduplicate 3D integer cell coordinates in exact lexicographic order."""
+    if not len(cells):
+        empty_idx = np.empty((0, 3), dtype=np.int64)
+        out = [empty_idx]
+        if return_inverse:
+            out.append(np.empty(0, dtype=np.int64))
+        if return_counts:
+            out.append(np.empty(0, dtype=np.int64))
+        return out[0] if len(out) == 1 else tuple(out)
+    if int(cells.min()) >= -_PACK_LIMIT and int(cells.max()) <= _PACK_LIMIT:
+        shifted = cells + _PACK_BIAS
+        keys = (shifted[:, 0] << 42) | (shifted[:, 1] << 21) | shifted[:, 2]
+        res = np.unique(keys, return_inverse=return_inverse, return_counts=return_counts)
+        u_keys = res[0] if isinstance(res, tuple) else res
+        indices = np.column_stack((
+            (u_keys >> 42) - _PACK_BIAS,
+            ((u_keys >> 21) & _PACK_MASK) - _PACK_BIAS,
+            (u_keys & _PACK_MASK) - _PACK_BIAS,
+        ))
+        if isinstance(res, tuple):
+            return (indices, *res[1:])
+        return indices
+    return np.unique(cells, axis=0, return_inverse=return_inverse, return_counts=return_counts)
 
 
 def source_names(mask):
@@ -19,7 +48,8 @@ def voxelize(points, voxel_size, origin):
     points = points[np.isfinite(points).all(axis=1)]
     if not len(points):
         return np.empty((0, 3), dtype=np.int64)
-    return np.unique(np.floor((points - origin) / voxel_size).astype(np.int64), axis=0)
+    cells = np.floor((points - origin) / voxel_size).astype(np.int64)
+    return _unique_sorted_cells(cells)
 
 
 def voxel_observations(points, voxel_size, origin):
@@ -34,8 +64,8 @@ def voxel_observations(points, voxel_size, origin):
         return (np.empty((0, 3), dtype=np.int64), np.empty((0, 3), dtype=float),
                 np.empty(0, dtype=np.int64))
     cells = np.floor((points - origin) / voxel_size).astype(np.int64)
-    indices, inverse, counts = np.unique(
-        cells, axis=0, return_inverse=True, return_counts=True)
+    indices, inverse, counts = _unique_sorted_cells(
+        cells, return_inverse=True, return_counts=True)
     sums = np.column_stack([np.bincount(inverse, weights=points[:, axis], minlength=len(indices))
                             for axis in range(3)])
     return indices, sums / counts[:, None], counts
@@ -56,15 +86,27 @@ def centers_of(indices, voxel_size, origin):
     return np.asarray(origin) + (np.asarray(indices) + 0.5) * voxel_size
 
 
-def front_voxel_mask(sensor, forward, indices, voxel_size, origin):
-    """Keep centers in the sensor's forward half-space, without a FOV cone.
+def front_voxel_mask(sensor, forward, indices, voxel_size, origin, half_fov_deg=90.0):
+    """Keep centers inside the forward cone (half_fov_deg=90 is the forward half-space).
 
-    The plane itself is excluded. A nanometre tolerance avoids classifying
+    The sensor plane itself is excluded. A nanometre tolerance avoids classifying
     plane-aligned centers as forward after a floating-point TF rotation.
-    Boxes straddling that plane are classified by their center.
+    Boxes straddling the boundary are classified by their center.
     """
-    centers = centers_of(indices, voxel_size, origin)
-    return (centers - np.asarray(sensor)) @ np.asarray(forward) > 1e-9
+    if not isfinite(half_fov_deg) or not 0.0 < half_fov_deg <= 90.0:
+        raise ValueError("half_fov_deg must be finite and in (0, 90]")
+    delta = centers_of(indices, voxel_size, origin) - np.asarray(sensor, dtype=float)
+    if half_fov_deg >= 90.0:
+        return delta @ np.asarray(forward, dtype=float) > 1e-9
+    fwd = np.asarray(forward, dtype=float)
+    fwd_norm = float(np.linalg.norm(fwd))
+    if not isfinite(fwd_norm) or fwd_norm <= 0.0:
+        return np.zeros(len(delta), dtype=bool)
+    unit_fwd = fwd / fwd_norm
+    proj = delta @ unit_fwd
+    cos_min = cos(radians(half_fov_deg))
+    dist_sq = np.einsum("ij,ij->i", delta, delta)
+    return (proj > 1e-9) & ((proj * proj) >= (cos_min * cos_min) * dist_sq - 1e-12)
 
 
 def workspace_voxel_mask(indices, voxel_size, origin, minimum, maximum):
@@ -117,7 +159,7 @@ def merge_sources(sources):
     indices = np.vstack([indices for _, indices in nonempty])
     bits = np.concatenate([np.full(len(indices), SOURCE_BITS[name], dtype=np.uint8)
                            for name, indices in nonempty])
-    unique, inverse = np.unique(indices, axis=0, return_inverse=True)
+    unique, inverse = _unique_sorted_cells(indices, return_inverse=True)
     masks = np.zeros(len(unique), dtype=np.uint8)
     np.bitwise_or.at(masks, inverse, bits)
     return unique, masks

@@ -6,6 +6,7 @@ Static geometry is a current-map approximation; individual observation ages
 cannot be recovered from the legacy dense ESDF service.
 """
 
+from array import array
 from collections import deque
 import math
 import time
@@ -21,21 +22,23 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from rclpy.time import Time
 from sensor_msgs.msg import Image, PointCloud2, PointField, Range
-from sensor_msgs_py import point_cloud2
 from std_msgs.msg import Float32, Float32MultiArray, Header, MultiArrayDimension, MultiArrayLayout
 from std_srvs.srv import Trigger
 from tf2_ros import Buffer, TransformException, TransformListener
 from visualization_msgs.msg import Marker, MarkerArray
 
+from rmp_camera.pointcloud_numpy import read_numeric_cloud
 from rmp_camera.proximity_esdf_bearing_core import normalize_vector, quaternion_to_rotation_matrix
-from rmp_camera.proximity_fusion import VisionHistory, VisionObservation, vision_fraction
+from rmp_camera.proximity_fusion import (
+    CausalFusionConfig, CausalLinkFusion, VisionHistory, VisionObservation, vision_fraction,
+)
 from rmp_camera.proximity_time_sync_core import CloudComparisonGate, StampedRangeBuffer
 from rmp_camera.proximity_target_tracking import (
     DistanceJumpGuard, TargetCandidate,
 )
 from rmp_camera.proximity_voxel_distance_core import (
     SOURCE_BITS, centers_of, crop_indices, filter_small_components_6, front_voxel_mask,
-    HuberRegionTracker, huber_observation,
+    HuberRegionTracker, HuberTrackingResult, huber_observation,
     merge_sources, nearest_center, nearest_observation, observation_rows,
     occupied_static_centers, outside_robot, outside_robot_mask, search_aabb, source_names, voxelize,
     voxel_observations, workspace_voxel_mask,
@@ -68,6 +71,7 @@ class ProximityVoxelDistanceNode(Node):
             "sensor_surface_offsets_m": [-0.005, 0.0, 0.0, 0.0, 0.0, 0.0,
                                          -0.005, 0.0, 0.0, 0.0, 0.0, 0.0],
             "sensor_forward_axis": [1.0, 0.0, 0.0],
+            "search_half_fov_deg": 60.0,
             "voxel_size_m": 0.05,
             "use_point_representatives": True,
             "cloud_distance_method": "huber",
@@ -81,12 +85,20 @@ class ProximityVoxelDistanceNode(Node):
             "huber_switch_frames": 1,
             "huber_track_max_gap_s": 0.5,
             "grid_origin_m": [0.0, 0.0, 0.0],
-            "distance_rate_hz": 10.0,
+            "distance_rate_hz": 20.0,
+            "fusion_mode": "causal",
             "fusion_delay_ticks": 2,
             "fusion_max_span_s": 0.32,
             "fusion_max_step_m": 0.10,
             "fusion_angle_scale_deg": 15.0,
             "fusion_proximity_half_fov_deg": 90.0,
+            "fusion_proximity_saturation_m": 0.95,
+            "fusion_mismatch_gate_m": 0.15,
+            "fusion_max_vision_age_s": 0.45,
+            "fusion_static_vision_weight_scale": 0.5,
+            "fusion_process_noise_var_per_s": 0.25,
+            "fusion_kalman_smoothing": True,
+            "rviz_marker_clear_grace_s": 0.20,
             "static_query_rate_hz": 2.0,
             "max_search_distance_m": 1.5,
             "min_component_voxels": 5,
@@ -159,8 +171,11 @@ class ProximityVoxelDistanceNode(Node):
                 or self.required_robot_sphere_count <= 0 or self.max_esdf_grid_voxels <= 0
                 or self.min_component_voxels < 1
                 or self.range_history_max_samples < 1
+                or self.fusion_mode not in ("causal", "delayed")
                 or self.fusion_delay_ticks < 1
-                or not 0 < self.fusion_proximity_half_fov_deg <= 90.
+                or not (math.isfinite(self.search_half_fov_deg) and 0 < self.search_half_fov_deg <= 90.)
+                or not (math.isfinite(self.fusion_proximity_half_fov_deg) and 0 < self.fusion_proximity_half_fov_deg <= 90.)
+                or not math.isfinite(self.rviz_marker_clear_grace_s) or self.rviz_marker_clear_grace_s < 0
                 or self.cloud_history_max_frames < 1
                 or self.cloud_distance_method not in ("huber", "nearest_centroid")
                 or self.huber_min_points < 1
@@ -168,7 +183,8 @@ class ProximityVoxelDistanceNode(Node):
                        self.static_inside_epsilon_m, self.future_stamp_tolerance_s) < 0):
             raise ValueError("Invalid voxel distance configuration")
         self.tf_buffer = Buffer()
-        self.tf_listener = TransformListener(self.tf_buffer, self)
+        # Spin TF listener in its own thread so heavy distance ticks never starve /tf callbacks.
+        self.tf_listener = TransformListener(self.tf_buffer, self, spin_thread=True)
         self.client = self.create_client(EsdfAndGradients, self.static_service_name)
         self.clouds = {}
         self.cloud_histories = {}
@@ -182,6 +198,22 @@ class ProximityVoxelDistanceNode(Node):
         self.fusion_ticks = deque(maxlen=self.fusion_delay_ticks + 1)
         self.fusion_histories = [VisionHistory(self.range_history_s, self.range_history_max_samples)
                                  for _ in range(4)]
+        causal_cfg = CausalFusionConfig(
+            angle_scale_deg=float(self.fusion_angle_scale_deg),
+            proximity_half_fov_deg=float(self.fusion_proximity_half_fov_deg),
+            proximity_saturation_m=float(self.fusion_proximity_saturation_m),
+            max_vision_age_s=float(self.fusion_max_vision_age_s),
+            max_proximity_age_s=float(self.max_range_age_s),
+            mismatch_gate_m=float(self.fusion_mismatch_gate_m),
+            static_vision_weight_scale=float(self.fusion_static_vision_weight_scale),
+            process_noise_var_per_s=float(self.fusion_process_noise_var_per_s),
+            use_kalman_smoothing=bool(self.fusion_kalman_smoothing),
+        )
+        self.causal_fusions = [CausalLinkFusion(causal_cfg) for _ in range(4)]
+        self.latest_vision_obs = [(0, None)] * 4
+        self._last_causal_tick_ns = None
+        self._huber_result_cache = {}
+        self._last_nonempty_rviz_wall = 0.0
         self.cloud_comparison_gate = CloudComparisonGate()
         self.huber_trackers = {}
         self.target_trackers = [DistanceJumpGuard(self.target_jump_threshold_m,
@@ -266,6 +298,8 @@ class ProximityVoxelDistanceNode(Node):
         for tracker in self.target_trackers:
             tracker.clear()
         self.huber_trackers.clear()
+        if hasattr(self, "_huber_result_cache"):
+            self._huber_result_cache.clear()
         self._clear_fusion()
         response.success = True
         response.message = 'Distance jump guard and Huber tracking reset for all four sensors'
@@ -296,6 +330,8 @@ class ProximityVoxelDistanceNode(Node):
             if changed:
                 self._clear_fusion()
                 self.huber_trackers.clear()
+                if hasattr(self, "_huber_result_cache"):
+                    self._huber_result_cache.clear()
                 for tracker in self.target_trackers:
                     tracker.clear()
                 # Invalidate old coverage, including in-flight replies from the old box.
@@ -386,7 +422,7 @@ class ProximityVoxelDistanceNode(Node):
             report["distance_error_m"] = float("nan")
         return report
 
-    def _range_report(self, index, vision_distance, ros_now, now, entry, reference_stamp, max_delta, policy):
+    def _range_report(self, index, vision_distance, ros_now, now, entry, reference_stamp, max_delta, policy, *, max_age_s=None):
         report = {"comparison_status": "no_range", "range_topic": self.range_topics[index],
                   "range_message_frame": "", "sensor_distance_m": float("nan"),
                   "distance_error_m": float("nan"), "range_stamp_s": float("nan"),
@@ -403,6 +439,7 @@ class ProximityVoxelDistanceNode(Node):
         upper = float(message.max_range) * self.range_scale
         stamp = seconds(message.header.stamp)
         receive_age, stamp_age = now - entry["received"], ros_now - stamp
+        age_limit = self.max_range_age_s if max_age_s is None else max_age_s
         report.update(sensor_distance_m=distance if math.isfinite(distance) else float("nan"),
                       range_message_frame=message.header.frame_id, range_stamp_s=stamp,
                       range_receive_age_s=receive_age, range_message_age_s=stamp_age,
@@ -418,7 +455,7 @@ class ProximityVoxelDistanceNode(Node):
             status = "invalid_range_stamp"
         elif stamp_age < -self.future_stamp_tolerance_s:
             status = "range_stamp_in_future"
-        elif receive_age > self.max_range_age_s or stamp_age > self.max_range_age_s:
+        elif receive_age > age_limit or stamp_age > age_limit:
             status = "stale_range"
         elif abs(stamp - reference_stamp) > max_delta:
             status = ("range_vision_time_mismatch" if policy == "nearest_buffered_range_at_cloud_stamp"
@@ -633,8 +670,8 @@ class ProximityVoxelDistanceNode(Node):
                 try:
                     if not message.header.frame_id:
                         raise ValueError("missing_cloud_frame")
-                    points = point_cloud2.read_points_numpy(message, field_names=["x", "y", "z"], skip_nans=True)
-                    points = np.asarray(points, dtype=float).reshape(-1, 3)
+                    points = read_numeric_cloud(message, ("x", "y", "z"))
+                    points = points[np.isfinite(points).all(axis=1)]
                     report["input_point_count"] = len(points)
                     if message.header.frame_id != self.target_frame:
                         transform = self.tf_buffer.lookup_transform(
@@ -812,7 +849,8 @@ class ProximityVoxelDistanceNode(Node):
                     bit = SOURCE_BITS[name]
                     front = ((candidate_masks & bit) != 0) & front_voxel_mask(
                         pose["position"], pose["forward"], candidate_indices,
-                        self.voxel_size_m, self.origin)
+                        self.voxel_size_m, self.origin,
+                        half_fov_deg=float(getattr(self, "search_half_fov_deg", 90.0)))
                     front_union |= front
                     front_indices = candidate_indices[front]
                     front_labels = components['labels'][front]
@@ -859,8 +897,21 @@ class ProximityVoxelDistanceNode(Node):
                                     self.huber_trackers[key] = HuberRegionTracker(
                                         match_distance=self.huber_region_match_distance_m,
                                         max_gap=self.huber_track_max_gap_s)
-                                tracking = self.huber_trackers[key].select(
-                                    stamp_ns(entry["message"].header.stamp), **inputs)
+                                cloud_ns = stamp_ns(entry["message"].header.stamp)
+                                cache = getattr(self, "_huber_result_cache", None)
+                                cache_key = (
+                                    cloud_ns,
+                                    tuple(np.round(pose["position"], 6)),
+                                    tuple(np.round(pose["forward"], 6)),
+                                    len(front_indices),
+                                )
+                                cached_entry = cache.get(key) if cache is not None else None
+                                if cached_entry is not None and cached_entry[0] == cache_key:
+                                    tracking = HuberTrackingResult(cached_entry[1], "reused_frame", False)
+                                else:
+                                    tracking = self.huber_trackers[key].select(cloud_ns, **inputs)
+                                    if cache is not None:
+                                        cache[key] = (cache_key, tracking.observation)
                                 result = tracking.observation
                                 per_source.update({name + "_" + k: v for k, v in {
                                     "huber_tracking_status": tracking.status,
@@ -978,7 +1029,12 @@ class ProximityVoxelDistanceNode(Node):
                       "merged_component_removed_voxel_count": merged["removed_voxel_count"],
                       "component_connectivity": 6,
                       "min_component_voxels": self.min_component_voxels,
-                      "search_region": "sphere_workspace_and_forward_half_space_by_voxel_center",
+                      "search_region": (
+                          "sphere_workspace_and_forward_half_space_by_voxel_center"
+                          if self.search_half_fov_deg >= 90.0
+                          else "sphere_workspace_and_forward_cone_by_voxel_center"
+                      ),
+                      "search_half_fov_deg": self.search_half_fov_deg,
                       "front_voxel_count": front_count,
                       "workspace_min_m": self.workspace_min.tolist(),
                       "workspace_max_m": self.workspace_max.tolist(),
@@ -1045,15 +1101,42 @@ class ProximityVoxelDistanceNode(Node):
             layout=self._layout(), data=range_distances))
         self.error_pub.publish(Float32MultiArray(layout=self._layout(), data=errors))
         self.status_pub.publish(DiagnosticArray(header=header, status=diagnostics))
-        self.marker_pub.publish(markers)
-        self.sensor_tf_marker_pub.publish(self._sensor_tf_markers(header, sensors))
-        if self.publish_merged_voxels and self.voxel_pub.get_subscription_count():
-            centers = centers_of(merged["indices"], self.voxel_size_m, self.origin)
-            fields = [PointField(name=name, offset=4*j, datatype=PointField.FLOAT32, count=1)
-                      for j, name in enumerate(("x", "y", "z", "source_mask"))]
-            rows = np.column_stack((centers, merged["masks"].astype(float))).astype(np.float32)
-            self.voxel_pub.publish(point_cloud2.create_cloud(header, fields, rows))
         now = time.monotonic()
+        any_hit = any(math.isfinite(d) for d in distances)
+        if len(merged["indices"]) > 0 or any_hit:
+            self._last_nonempty_rviz_wall = now
+        transient_outage = (not robot_ok) or all(
+            str(s.get("status", "")).startswith("missing_sensor_tf") for s in sensors
+        )
+        grace_s = float(getattr(self, "rviz_marker_clear_grace_s", 0.0))
+        hold_rviz = (
+            grace_s > 0.0
+            and len(merged["indices"]) == 0
+            and not any_hit
+            and transient_outage
+            and (now - getattr(self, "_last_nonempty_rviz_wall", 0.0)) <= grace_s
+        )
+        if not hold_rviz:
+            self.marker_pub.publish(markers)
+            if self.publish_merged_voxels and self.voxel_pub.get_subscription_count():
+                centers = centers_of(merged["indices"], self.voxel_size_m, self.origin)
+                fields = [PointField(name=name, offset=4*j, datatype=PointField.FLOAT32, count=1)
+                          for j, name in enumerate(("x", "y", "z", "source_mask"))]
+                rows = np.ascontiguousarray(
+                    np.column_stack((centers, merged["masks"].astype(float))), dtype="<f4"
+                )
+                self.voxel_pub.publish(PointCloud2(
+                    header=header,
+                    height=1,
+                    width=len(rows),
+                    fields=fields,
+                    is_bigendian=False,
+                    point_step=16,
+                    row_step=16 * len(rows),
+                    is_dense=True,
+                    data=array("B", rows.tobytes()),
+                ))
+        self.sensor_tf_marker_pub.publish(self._sensor_tf_markers(header, sensors))
         if now - self.last_log >= 2.0:
             self.last_log = now
             self.get_logger().info("Voxel distances [m]: " + ", ".join(
@@ -1067,9 +1150,61 @@ class ProximityVoxelDistanceNode(Node):
         self.fusion_ticks.clear()
         for history in self.fusion_histories:
             history.clear()
+        for fusion in getattr(self, "causal_fusions", ()):
+            fusion.reset()
+        if hasattr(self, "latest_vision_obs"):
+            self.latest_vision_obs = [(0, None)] * 4
+        self._last_causal_tick_ns = None
 
     def _publish_fusion(self, header, observations):
         tick = stamp_ns(header.stamp)
+        mode = getattr(self, "fusion_mode", "delayed")
+        if mode == "causal":
+            last_tick = getattr(self, "_last_causal_tick_ns", None)
+            if last_tick is not None and tick <= last_tick:
+                if tick == last_tick:
+                    return
+                self._clear_fusion()
+                for history in self.range_histories:
+                    history.clear()
+            self._last_causal_tick_ns = tick
+            if not hasattr(self, "causal_fusions"):
+                self.causal_fusions = [CausalLinkFusion() for _ in range(4)]
+            if not hasattr(self, "latest_vision_obs"):
+                self.latest_vision_obs = [(0, None)] * 4
+            now_ros = seconds(header.stamp)
+            now_wall = time.monotonic()
+            for i, (obs_stamp_ns, obs) in enumerate(observations):
+                if obs is not None and obs_stamp_ns >= self.latest_vision_obs[i][0]:
+                    self.latest_vision_obs[i] = (obs_stamp_ns, obs)
+                v_stamp_ns, v_obs = self.latest_vision_obs[i]
+                entry = self.latest_ranges[i] if hasattr(self, "latest_ranges") else None
+                report = self._range_report(
+                    i, math.nan, now_ros, now_wall, entry, now_ros,
+                    self.max_range_age_s, "causal_latest_range",
+                )
+                prox_valid = report["comparison_status"] in ("valid", "vision_distance_unavailable")
+                p_stamp_ns = stamp_ns(entry["message"].header.stamp) if entry else 0
+                result = self.causal_fusions[i].update(
+                    tick, v_obs, v_stamp_ns,
+                    report["sensor_distance_m"], p_stamp_ns, prox_valid,
+                )
+                self.fusion_pubs[i].publish(self.fusion_type(
+                    header=Header(stamp=header.stamp, frame_id=self.sensor_frames[i]),
+                    status=result.status,
+                    vision_method=result.vision_method,
+                    vision_source=result.vision_source,
+                    fused_distance_m=result.fused_distance_m,
+                    vision_distance_m=result.vision_distance_m,
+                    proximity_distance_m=result.proximity_distance_m,
+                    bearing_deg=result.bearing_deg,
+                    vision_fraction=result.vision_fraction,
+                    vision_before=Time(nanoseconds=result.vision_stamp_ns).to_msg(),
+                    vision_after=Time(nanoseconds=result.vision_stamp_ns).to_msg(),
+                    proximity_stamp=Time(nanoseconds=result.prox_stamp_ns).to_msg(),
+                ))
+            return
+
         if self.fusion_ticks and tick <= self.fusion_ticks[-1]:
             if tick == self.fusion_ticks[-1]:
                 return
@@ -1087,6 +1222,8 @@ class ProximityVoxelDistanceNode(Node):
         frame_stamp = Time(nanoseconds=frame_ns).to_msg()
         tolerance = int(self.max_cloud_range_stamp_delta_s * 1e9)
         now = time.monotonic()
+        delay_s = max(0.0, seconds(header.stamp) - frame_ns * 1e-9)
+        delay_age_limit = self.max_range_age_s + delay_s
         for i, history in enumerate(self.fusion_histories):
             vision = history.sample(frame_ns, tolerance, int(self.fusion_max_span_s * 1e9),
                                     self.fusion_max_step_m)
@@ -1096,7 +1233,8 @@ class ProximityVoxelDistanceNode(Node):
             entry = self.range_histories[i].nearest(reference)
             report = self._range_report(i, vision.distance, seconds(header.stamp), now, entry,
                                         reference * 1e-9, self.max_cloud_range_stamp_delta_s,
-                                        "nearest_buffered_range_at_cloud_stamp")
+                                        "nearest_buffered_range_at_cloud_stamp",
+                                        max_age_s=delay_age_limit)
             status = report["comparison_status"]
             range_ns = stamp_ns(entry["message"].header.stamp) if entry else 0
             if status == "valid" and abs(range_ns - frame_ns) > tolerance:

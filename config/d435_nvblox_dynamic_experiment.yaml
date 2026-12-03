@@ -118,7 +118,7 @@
     layer_visualization_exclusion_radius_m: 7.0
     layer_visualization_undo_gamma_correction: false
     max_back_projection_distance: 7.0
-    back_projection_subsampling: 1
+    back_projection_subsampling: 2        # Balanced 1/4 point density; raise to 4 if CPU/DDS load is still heavy.
     layer_streamer_bandwidth_limit_mbps: -1.0 # Unlimited.
 
     multi_mapper:
@@ -187,11 +187,11 @@
 /esdf_medial_sphere_node:
   ros__parameters:
     result_status_topic: "/rmp_camera/static_sphere_result_status"
-    empty_check_rate_hz: 10.0             # Recheck stale static support about every 100 ms without rerunning full optimization.
+    empty_check_rate_hz: 2.0              # Recheck stale static support at 2 Hz to reduce ESDF/timer overhead.
     service_name: "/nvblox_node/get_esdf_and_gradient"
     target_frame: "base_link"
     update_rate_hz: 2.0                    # Faster static response; measured worst-case solve still fits this period.
-    update_esdf: true                      # Ask service to update ESDF before response.
+    update_esdf: false                     # Reuse periodic map ESDF instead of forcing synchronous update per service call.
     visualize_esdf: false                 # Avoid service debug publication overhead.
     aabb_min_x_m: -1.5
     aabb_min_y_m: -1.5

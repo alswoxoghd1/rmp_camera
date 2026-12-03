@@ -286,6 +286,10 @@ def _launch_setup(context):
     if depth_backend not in ("realsense", "ess"):
         raise ValueError("depth_backend must be realsense or ess")
     ess_enabled = depth_backend == "ess"
+    ess_pipeline = LaunchConfiguration("ess_pipeline").perform(context).strip() or "bridge"
+    if ess_pipeline not in ("bridge", "nitros"):
+        raise ValueError("ess_pipeline must be bridge or nitros")
+    ess_enable_color = _as_bool(LaunchConfiguration("ess_enable_color").perform(context))
     depth_rate_override = LaunchConfiguration("nvblox_integrate_depth_rate_hz").perform(context)
     nvblox_depth_parameters = {}
     if depth_rate_override:
@@ -296,7 +300,11 @@ def _launch_setup(context):
     depth_camera_info_topic = "/camera0/camera/depth/camera_info"
     if ess_enabled:
         depth_image_topic = "/rmp_camera/ess/depth/image_rect_raw"
-        depth_camera_info_topic = "/rmp_camera/ess/depth/camera_info"
+        depth_camera_info_topic = (
+            "/rmp_camera/ess/left/camera_info"
+            if ess_pipeline == "nitros"
+            else "/rmp_camera/ess/depth/camera_info"
+        )
     bag_cycle = _as_bool(LaunchConfiguration("_bag_cycle").perform(context))
     source = source_override or str(experiment["source"])
     use_sim_time = _as_bool(sim_override) if sim_override else _as_bool(experiment["use_sim_time"])
@@ -651,21 +659,29 @@ def _launch_setup(context):
                 raise RuntimeError("ESS baseline and geometry are calibrated for D435i 117322070340")
             ess_camera_fps = LaunchConfiguration("ess_camera_fps").perform(context)
             ess_camera_profile = f"848x480x{ess_camera_fps}"
-            camera_parameters.append({
-                "depth_module.depth_profile": ess_camera_profile,
+            ess_camera_overrides = {
+                # P0: ESS computes depth from stereo IR; disabling hardware depth saves ~85 MB/s USB/DDS load.
+                "enable_depth": False,
                 "depth_module.infra_profile": ess_camera_profile,
                 "enable_infra1": True, "enable_infra2": True, "enable_sync": True,
                 "depth_module.emitter_on_off": False, "depth_module.emitter_enabled": 0,
-            })
+            }
+            if not run_people_segmentation:
+                if ess_enable_color:
+                    ess_camera_overrides["rgb_camera.color_profile"] = "640x360x15"
+                else:
+                    ess_camera_overrides["enable_color"] = False
+            camera_parameters.append(ess_camera_overrides)
         if camera_serial:
             camera_parameters.append({"serial_no": camera_serial})
-        input_actions.append(LoadComposableNodes(
-            target_container=container_name,
-            composable_node_descriptions=[
-                ComposableNode(
-                    namespace="camera0", package="realsense2_camera",
-                    plugin="realsense2_camera::RealSenseNodeFactory",
-                    parameters=camera_parameters),
+        realsense_components = [
+            ComposableNode(
+                namespace="camera0", package="realsense2_camera",
+                plugin="realsense2_camera::RealSenseNodeFactory",
+                parameters=camera_parameters),
+        ]
+        if not ess_enabled:
+            realsense_components.append(
                 ComposableNode(
                     namespace="camera0", name="realsense_splitter_node",
                     package="realsense_splitter",
@@ -681,7 +697,10 @@ def _launch_setup(context):
                         ("input/pointcloud", "/camera0/camera/depth/color/points"),
                         ("input/pointcloud_metadata", "/camera0/camera/depth/metadata"),
                     ]),
-            ]))
+            )
+        input_actions.append(LoadComposableNodes(
+            target_container=container_name,
+            composable_node_descriptions=realsense_components))
 
     actions.extend([
         Node(
@@ -709,6 +728,8 @@ def _launch_setup(context):
                 "ess_engine_file": LaunchConfiguration("ess_engine_file"),
                 "ess_threshold": LaunchConfiguration("ess_threshold"),
                 "ess_max_rate_hz": LaunchConfiguration("ess_max_rate_hz"),
+                "ess_pipeline": ess_pipeline,
+                "target_container": container_name if ess_pipeline == "nitros" else "",
             }.items()))
     if run_people_segmentation:
         segmentation_launch = package_file(
@@ -1050,10 +1071,15 @@ def generate_launch_description():
                 "has no splitter output")),
         DeclareLaunchArgument("depth_backend", default_value="realsense",
             description="realsense|ess; ESS publishes depth on the same native pixel grid"),
+        DeclareLaunchArgument("ess_pipeline", default_value="bridge",
+            choices=["bridge", "nitros"],
+            description="bridge (crop-preserving native depth) or nitros (GPU zero-copy component graph)"),
+        DeclareLaunchArgument("ess_enable_color", default_value="true",
+            description="Enable D435i RGB stream when using ESS (true|false)"),
         DeclareLaunchArgument("ess_engine_file", default_value=
             "/home/son_rb/rb_ws/.ess_runtime/models/dnn_stereo_disparity_v4.1.0_onnx/ess.engine"),
         DeclareLaunchArgument("ess_threshold", default_value="0.4"),
-        DeclareLaunchArgument("ess_max_rate_hz", default_value="15.0"),
+        DeclareLaunchArgument("ess_max_rate_hz", default_value="20.0"),
         DeclareLaunchArgument("ess_camera_fps", default_value="30",
             choices=["6", "15", "30", "60", "90"],
             description="D435i depth and infrared frame rate at 848x480 for ESS"),
